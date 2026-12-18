@@ -2,7 +2,7 @@
 // banner when a new version is out, and the same state for Settings.
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { api, onUpdateProgress } from './api';
+import { inTauri, api, onUpdateProgress } from './api';
 import { bytes } from './format';
 import type { Snapshot, UpdateInfo, UpdateProgress } from './types';
 
@@ -32,7 +32,7 @@ export function useUpdates(
   snap: Snapshot | null,
   run: <T>(p: Promise<T>, ok?: string) => Promise<T | undefined>,
 ): Updates {
-  const supported = snap?.me.kind === 'desktop';
+  const supported = inTauri && snap?.me.kind === 'desktop';
   const auto = supported && (snap?.settings.checkUpdates ?? false);
   const [info, setInfo] = useState<UpdateInfo | null>(null);
   const [checking, setChecking] = useState(false);

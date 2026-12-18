@@ -7,7 +7,7 @@ Goal: share text, files and folders between devices on the **same Wi‑Fi or LAN
 **Decisions:**
 - Stack: **Tauri 2 + a Rust core + React/TypeScript**
 - Platforms **from day one**: macOS, Windows, Linux, **Android, iOS**
-- Web: a **hosted website** (WebRTC + a signaling server). There is no offline QR share link.
+- Web: a **hosted website** (WebRTC, found through public Nostr relays; see [WEBSITE.md](WEBSITE.md)). There is no offline QR share link.
 
 Requirements:
 - **Easy to connect:** open the app and the other device shows up. No account, no setup.
@@ -56,11 +56,11 @@ Note: QUIC (like TCP) already retransmits lost packets. Our job is **application
        │ NativeAdapter       │                                  │ WebRtcAdapter       │
        │ (Tauri IPC → Rust)  │                                  │ (browser WebRTC)    │
        └─────────┬──────────┘                                  └──────────┬──────────┘
-┌────────────────▼────────────────────┐                                   │ proto + BLAKE3
-│ onedrop-core (Rust library)          │                                   │ reused via WASM
+┌────────────────▼────────────────────┐                                   │ engine in TypeScript
+│ onedrop-core (Rust library)          │                                   │ (src/web)
 │  • Discovery (mDNS, UDP multicast)   │                                   │
-│  • Transport (QUIC + WebRTC bridge)  │◄──────── Signaling server ───────►│
-│  • Transfer engine (chunks, resume)  │       (WebSocket: only "who is
+│  • Transport (QUIC + WebRTC bridge)  │◄────────── Nostr relays ─────────►│
+│  • Transfer engine (chunks, resume)  │       (encrypted: only "who is
 │  • Identity and crypto               │        where" + SDP/ICE, no file data)
 │  • Storage (settings, history,       │
 │    resume journal)                   │
@@ -80,8 +80,8 @@ Note: QUIC (like TCP) already retransmits lost packets. Our job is **application
 | Who ↔ who | Discovery | Data path | Internet needed? |
 |---|---|---|---|
 | App ↔ app (desktop/mobile) | mDNS/Bonjour/NSD + UDP multicast (+ subnet scan) | **Direct QUIC** (fastest) | No |
-| Browser ↔ browser | Signaling server (same public IP = same room, or a room code) | WebRTC DataChannel (direct on the LAN) | Only for signaling |
-| Browser ↔ app | Signaling server (the app joins the room when online) | WebRTC DataChannel | Only for signaling |
+| Browser ↔ browser | Nostr relays (same public IP = same room, or a room code) | WebRTC DataChannel (direct on the LAN) | Only to find each other |
+| Browser ↔ app | Nostr relays (the app's web view joins the same rooms) | WebRTC DataChannel | Only to find each other |
 
 ---
 
@@ -141,11 +141,11 @@ If public Wi‑Fi uses "AP isolation" (devices cannot reach each other), the UI 
 - **Android:** Rust cannot read `content://` URIs directly. The plugin opens a file descriptor and hands it to Rust. Long transfers run in a **foreground service** (`dataSync` type) with a notification. Received files go to `Download/One Drop`. *(Today: picked files are sent through `OneDropPlugin.kt`, which opens each with `ACTION_OPEN_DOCUMENT` and hands Rust the file descriptor; the core reads it at any offset like a path. Received files go to `Download/One Drop` on Android 11 and later (older versions use the app's folder on shared storage) and open in other apps through a `FileProvider` limited to those two folders. Shared links must be `content://` links from other apps; anything that resolves into the app's private storage is refused. While files move, `TransferService` runs as a `dataSync` foreground service with a notification and holds a partial wake lock and a Wi‑Fi lock. Files and text shared from other apps arrive through `ACTION_SEND` / `ACTION_SEND_MULTIPLE` and wait in the engine until the user picks a device.)*
 - **iOS:** apps are suspended quickly in the background. The plugin asks for extra time with `beginBackgroundTask`, and the UI says: "Keep the app open during large transfers." Received files go to the app's Documents folder (visible in the Files app) or to Photos. *(Today: Documents, with Files app sharing turned on.)*
 
-**Browser path: WebRTC DataChannel**
-- Reliable, ordered channels, 2–4 in parallel. Messages of 64–256 KB. Backpressure through `bufferedAmountLowThreshold`.
-- Large files are not held in browser memory. They stream straight to disk through the **File System Access API** (Chrome/Edge) or **OPFS** (Safari/Firefox).
-- The browser uses the same protocol messages and BLAKE3. The Rust `onedrop-proto` crate is compiled to **WASM** and reused (one codebase).
-- On the app side, WebRTC runs in Rust (`str0m` or `webrtc-rs`). This is what makes browser ↔ app possible.
+**Browser path: WebRTC DataChannel** (built; details in [WEBSITE.md](WEBSITE.md))
+- A `ctl` channel for control messages and one reliable, ordered channel per transfer. Pieces of up to 64 KB. Backpressure through `bufferedAmount` and acknowledgements every 2 MB, with at most 16 MB in flight.
+- Large files are not held in browser memory. They stream to the page's private storage (**OPFS**) and are then handed to the browser's download; several files become one `.zip`.
+- The browser engine is TypeScript (`apps/client/src/web/`); WebRTC already encrypts and checks every message, so it does not use the app's QUIC protocol or the WASM build of `onedrop-proto`.
+- In the app, the same engine runs in the web view and passes received bytes to Rust, which saves them with the app's rules. This is what makes browser ↔ app possible without WebRTC in Rust.
 
 ---
 
@@ -161,18 +161,17 @@ If public Wi‑Fi uses "AP isolation" (devices cannot reach each other), the UI 
 - Received files carry the OS download mark (macOS quarantine, Windows Zone.Identifier). **Open** launches only types that are just shown (pictures, video, sound, PDF, text, office documents); everything else, unknown types included, is revealed in its folder instead.
 - Before a transfer is accepted, a peer gets a 2 MiB window, no data streams and short timeouts; new addresses must answer a QUIC retry, and the receiver caps TLS handshakes (64, 8 per address, 5 s each), connections from untrusted devices (24, 6 per address), waiting offers from untrusted devices (4, 2 per device), large offers from untrusted devices being read (64 MiB in all), offer size (100,000 entries, 2M chunks) and peer-supplied strings. Trusted devices are exempt from all but the short handshake cap, so strangers cannot lock them out.
 - Desktop updates: the app installs only packages signed with the project's minisign key (`requireSignedVersion`, so the signature also names the version), downloaded from the GitHub release. Phones update by installing the new release.
-- Web: signaling over WSS, random room codes, and WebRTC encrypted with DTLS.
+- Web: room messages are AES-GCM encrypted with a key derived from the room name, room codes are random, WebRTC is encrypted with DTLS, and a signature over both DTLS fingerprints proves each device's key, which the 6-digit code is made from (see WEBSITE.md).
 
 ---
 
-## 6. Signaling server (for the website and browser ↔ app)
+## 6. Signaling (for the website and browser ↔ app)
 
-- A Rust `axum` WebSocket server (the same language as the core).
-- Its job: create rooms (an automatic room per public IP, or a manual room code), list peers, and relay SDP/ICE.
-- **File data never touches the server**, so the server is cheap and scales well.
-- Ships as a Docker image. A small VPS or Fly.io is enough at first. To scale, run several instances with Redis pub/sub.
-- The website (static React build) is served from a CDN (Cloudflare Pages / Vercel). It needs a domain and HTTPS.
-- No TURN relay in v1, because the product is about "the same network". STUN only for public candidates.
+- Planned as an `axum` WebSocket server; built instead on **public Nostr relays**, so the website is only static files and there is no server to run.
+- Rooms: an automatic room per public IP (found with STUN), or a room per random code. The relays see a topic hash and AES-GCM ciphertext.
+- **File data never touches a relay.**
+- The website (static React build) is served by GitHub Pages, built by `.github/workflows/pages.yml`.
+- No TURN relay, because the product is about "the same network". STUN only for public candidates.
 
 ---
 
@@ -214,8 +213,8 @@ If public Wi‑Fi uses "AP isolation" (devices cannot reach each other), the UI 
 | App shell (desktop + mobile) | **Tauri 2** |
 | Mobile native parts | Today: small changes in the generated Android/iOS projects. Later: a `tauri-plugin-onedrop` plugin (Kotlin + Swift) |
 | UI | **React 19 + TypeScript + Vite**, plain CSS, mobile-first and responsive |
-| Browser engine | WebRTC + Rust → WASM (`wasm-bindgen`) |
-| Signaling | Rust `axum` WebSocket |
+| Browser engine | WebRTC in TypeScript, `@noble/curves` for relay signatures, `uqr` for QR codes |
+| Signaling | Public Nostr relays (ephemeral events), STUN |
 | Storage | JSON files (settings, history, trusted devices) + a sidecar resume journal per partial file |
 | Monorepo | Cargo workspace + npm workspaces |
 
@@ -231,17 +230,16 @@ one_drop/
 │   ├── onedrop-proto/         # messages, manifest, chunk logic (no I/O, WASM-ready)
 │   ├── onedrop-core/          # discovery, QUIC, transfer engine, crypto, resume
 │   ├── onedrop-cli/           # headless CLI (testing, benchmarks)
-│   ├── onedrop-wasm/          # planned: proto + BLAKE3 bindings for the browser
-│   ├── onedrop-signal/        # planned: signaling server (axum)
 │   └── tauri-plugin-onedrop/  # planned: Rust side + android/ (Kotlin) + ios/ (Swift)
 ├── apps/
-│   └── client/                # React UI → web build + Tauri (src-tauri/: desktop, gen/android, gen/apple)
+│   └── client/                # React UI → website + Tauri (src/web/: browser engine; src-tauri/: desktop, gen/android, gen/apple)
 ├── assets/brand/              # icons
 ├── docs/
 │   ├── ARCHITECTURE.md
 │   ├── PROTOCOL.md
+│   ├── WEBSITE.md
 │   └── images/                # README screenshots
-└── .github/workflows/         # planned
+└── .github/workflows/         # release.yml (apps), pages.yml (website)
 ```
 
 ---
@@ -271,10 +269,10 @@ one_drop/
   - [x] Android foreground service and share target.
   - [ ] Mobile native work: iOS background task, Bonjour bridge or multicast entitlement for real iPhones.
   - [ ] Tests on real phones.
-- **Phase 2: website**
-  - Deploy the signaling server.
-  - Web client (browser ↔ browser).
-  - WebRTC bridge in the app (browser ↔ app).
+- **Phase 2: website** (done, 2026-12-18)
+  - [x] Signaling through public Nostr relays (no server to deploy).
+  - [x] Web client (browser ↔ browser), hosted on GitHub Pages.
+  - [x] Browser engine in the app's web view (browser ↔ app), saving through Rust.
 - **Phase 3: hardening**
   - Signing/notarization, store releases, auto-update.
   - TCP fallback, chaos tests, crash reporting, i18n.

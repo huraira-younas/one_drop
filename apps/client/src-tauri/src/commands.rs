@@ -165,13 +165,13 @@ pub async fn open_item(app: AppHandle, engine: Eng<'_>, id: String) -> Res<bool>
 /// Android has no folder view to show a file in. Its chooser lets the user
 /// pick the app, and an installer still needs the system's own approval.
 #[cfg(target_os = "android")]
-fn open_path(app: &AppHandle, path: &std::path::Path, _risky: bool) -> Res<bool> {
+pub(crate) fn open_path(app: &AppHandle, path: &std::path::Path, _risky: bool) -> Res<bool> {
     crate::android::open_file(app, path).map_err(msg)?;
     Ok(true)
 }
 
 #[cfg(not(target_os = "android"))]
-fn open_path(app: &AppHandle, path: &std::path::Path, risky: bool) -> Res<bool> {
+pub(crate) fn open_path(app: &AppHandle, path: &std::path::Path, risky: bool) -> Res<bool> {
     if risky {
         app.opener().reveal_item_in_dir(path).map_err(msg)?;
         return Ok(false);

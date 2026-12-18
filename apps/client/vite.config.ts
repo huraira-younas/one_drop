@@ -1,11 +1,17 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
+import { readFileSync } from 'node:fs';
+
+const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'));
 
 // Tauri expects a fixed port and its own env vars; see https://tauri.app/start/frontend/vite/
 const host = process.env.TAURI_DEV_HOST;
 
 export default defineConfig({
   plugins: [react()],
+  // The website on GitHub Pages lives under /one_drop/; the app at the root.
+  base: process.env.ONEDROP_WEB_BASE || '/',
+  define: { __APP_VERSION__: JSON.stringify(process.env.ONEDROP_VERSION || pkg.version) },
   clearScreen: false,
   server: {
     port: 1420,

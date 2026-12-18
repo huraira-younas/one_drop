@@ -1,6 +1,6 @@
 import { useRef, type CSSProperties } from 'react';
 import type { Ctx } from '../App';
-import { api } from '../api';
+import { api, onWebsite } from '../api';
 import { Icon } from '../icons';
 import { deviceIcon, label, model, pct, statusLine, thisDevice } from '../format';
 import { usePresence } from '../presence';
@@ -154,7 +154,9 @@ export function Nearby({ ctx }: { ctx: Ctx }) {
             <p className="looking small swap" key={String(blocked)}>
               {blocked
                 ? 'Allow local network access to find devices.'
-                : 'Open One Drop on your other device, on the same Wi‑Fi.'}
+                : onWebsite
+                  ? 'Open this page or One Drop on your other device, on the same Wi‑Fi.'
+                  : 'Open One Drop on your other device, on the same Wi‑Fi.'}
             </p>
           )}
         </div>
@@ -168,10 +170,14 @@ export function Nearby({ ctx }: { ctx: Ctx }) {
           </div>
         )}
         <div className="radar-foot">
-          <span className="subtle">Don’t see a device? It needs One Drop open on the same Wi‑Fi.</span>
+          <span className="subtle">
+            {onWebsite
+              ? 'Don’t see a device? Open One Drop or this page on it, on the same Wi‑Fi.'
+              : 'Don’t see a device? It needs One Drop open on the same Wi‑Fi.'}
+          </span>
           <div className="actions">
             <button className="btn" onClick={() => ctx.open('pair')}>
-              Connect by address
+              {onWebsite ? 'Connect with a code' : 'Connect by address'}
             </button>
           </div>
         </div>

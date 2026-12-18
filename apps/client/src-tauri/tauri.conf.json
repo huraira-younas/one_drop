@@ -24,11 +24,12 @@
         "trafficLightPosition": {
           "x": 20,
           "y": 29
-        }
+        },
+        "backgroundThrottling": "disabled"
       }
     ],
     "security": {
-      "csp": "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src ipc: http://ipc.localhost"
+      "csp": "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src ipc: http://ipc.localhost wss://nos.lol wss://relay.primal.net wss://nostr.mom wss://relay.snort.social wss://relay.damus.io"
     }
   },
   "bundle": {

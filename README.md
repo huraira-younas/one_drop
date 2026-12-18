@@ -8,11 +8,13 @@
 
 Text, links, files and whole folders go straight from one device to another over your Wi‑Fi or LAN, encrypted and checked piece by piece.
 
-![Platforms](https://img.shields.io/badge/platforms-macOS%20·%20Android%20·%20iOS-2563EB)
+![Platforms](https://img.shields.io/badge/platforms-macOS%20·%20Windows%20·%20Linux%20·%20Android%20·%20iOS%20·%20Web-2563EB)
 ![Tauri 2](https://img.shields.io/badge/Tauri-2-24C8DB?logo=tauri&logoColor=white)
 ![Rust](https://img.shields.io/badge/Rust-2024-CE422B?logo=rust&logoColor=white)
 ![React 19](https://img.shields.io/badge/React-19-149ECA?logo=react&logoColor=white)
 ![Status](https://img.shields.io/badge/status-in%20development-F59E0B)
+
+**[Open the website](https://huraira-younas.github.io/one_drop/)** · [Download](https://github.com/huraira-younas/one_drop/releases/latest)
 
 [Features](#features) · [Screenshots](#screenshots) · [How it works](#how-it-works) · [Build from source](#build-from-source) · [Releasing](#releasing) · [CLI](#command-line) · [Roadmap](#roadmap)
 
@@ -36,6 +38,7 @@ Text, links, files and whole folders go straight from one device to another over
 - **Works offline.** Everything stays on your local network. No internet connection is needed.
 - **Clear progress.** Live speed and time left, pause, resume and cancel, plus a history of everything you sent and received.
 - **Keeps going in the background.** Closing the window leaves One Drop in the menu bar or system tray, so it can still receive, and it tells you with a notification when something arrives. Computers stay awake while files move, and Android keeps a transfer going when you switch apps.
+- **Or just open a web page.** On a device without the app, open the [One Drop website](https://huraira-younas.github.io/one_drop/). Browsers on the same Wi‑Fi find each other and the app on their own, or connect with a short code from anywhere. Files go directly between the devices.
 - **Share from other apps.** On Android, pick One Drop in any app's Share menu, then pick the device.
 - **Light and dark.** Follows your system theme, with layouts made for desktop and phone.
 - **Updates itself.** On desktop the app tells you when a new version is out and installs it with one click. The update must be signed with the project's key, so no one else can push one.
@@ -94,7 +97,7 @@ Text, links, files and whole folders go straight from one device to another over
   </picture>
 </p>
 
-<p align="center"><sub>Screens from the browser preview (<code>npm run web</code>), which runs the real interface on sample data.</sub></p>
+<p align="center"><sub>Screens from the browser preview (<code>npm run web</code>, then <code>?mock</code>), which runs the real interface on sample data.</sub></p>
 
 ## Platforms
 
@@ -105,7 +108,7 @@ Text, links, files and whole folders go straight from one device to another over
 | iOS | ✅ Works | Tested in the simulator (iOS 27). |
 | Windows | 🧪 Builds | Built and packaged by the release workflow; not yet tested on a PC. |
 | Linux | 🧪 Builds | Built and packaged by the release workflow (AppImage, .deb, .rpm); not yet tested on a PC. |
-| Web | 🛠 Planned | Browser version over WebRTC, see [Roadmap](#roadmap). |
+| Web | ✅ Works | [huraira-younas.github.io/one_drop](https://huraira-younas.github.io/one_drop/), to other browsers and to the app. Tested in Chrome. |
 
 ### Known limitations
 
@@ -113,6 +116,7 @@ Text, links, files and whole folders go straight from one device to another over
 - **QR scanning on Android** uses Google Play services. Phones without them can connect by address.
 - **Files from cloud apps on Android** (Drive, for example) that are not saved on the phone cannot be sent. Save them on the phone first.
 - **Real iPhones:** discovery was tested only in the simulator. On a real iPhone, finding devices needs Apple's multicast entitlement or a native Bonjour bridge. Connecting by address does not.
+- **The website** needs internet access to find devices; the files themselves go directly. Browser transfers do not resume after a dropped connection, and a browser can only send files picked or dropped on the page. See [the website's limits](docs/WEBSITE.md#limits).
 - **Background transfers on iPhone:** keep the app open until a transfer finishes. Android keeps going with a notification while you use other apps, but only for transfers that start while One Drop is on screen (Android does not let apps start this from the background), and Android 15 and later limit how long it runs each day.
 
 ## How it works
@@ -156,19 +160,24 @@ sequenceDiagram
 - **QR codes.** A scanned code counts as checking the device, so it is only accepted when it points to an address on the local network.
 - **Signed updates.** The desktop app installs only updates signed with the project's update key, and the signature names the version, so an old release cannot be passed off as new. The update check only asks GitHub which version is newest; it can be turned off in Settings.
 
+### Website
+
+The website runs the same interface with a browser engine (`apps/client/src/web/`). Pages and apps on the same network share a room named after the network's public address; a short code (`K7P2-9XQM`, or its QR code) joins another device's room from anywhere. Room messages travel through public Nostr relays, encrypted with a key derived from the room name, and set up a WebRTC connection; the files then go directly between the devices. The app runs this engine in its web view too, so browsers reach it; Rust saves what arrives. Each side signs both WebRTC fingerprints with its device key, and the first send shows the same 6-digit code on both screens. Details: [docs/WEBSITE.md](docs/WEBSITE.md).
+
 ### Architecture
 
 ```mermaid
 flowchart TB
-    UI["React UI<br/>desktop, phone, browser preview"] -- Tauri IPC --> APP["Tauri app<br/>engine, settings, history"]
+    UI["React UI<br/>desktop, phone, website"] -- Tauri IPC --> APP["Tauri app<br/>engine, settings, history"]
+    UI -- "in the browser and the app" --> WEB["Browser engine<br/>Nostr relays + WebRTC"]
     APP --> CORE["onedrop-core<br/>identity, mDNS, QUIC,<br/>send and receive, resume"]
     CLI["onedrop CLI"] --> CORE
     CORE --> PROTO["onedrop-proto<br/>messages, framing,<br/>chunks, paths"]
 ```
 
-One Rust engine and one React interface run on every platform. The protocol crate does no I/O, so it can later run in the browser through WebAssembly.
+One Rust engine and one React interface run on every platform. On the website, and next to Rust in the app, a TypeScript engine talks to browsers over WebRTC.
 
-More detail: [Architecture](docs/ARCHITECTURE.md) · [Protocol](docs/PROTOCOL.md)
+More detail: [Architecture](docs/ARCHITECTURE.md) · [Protocol](docs/PROTOCOL.md) · [Website](docs/WEBSITE.md)
 
 ### Where files are saved
 
@@ -202,10 +211,10 @@ npm install
 npm run dev                  # desktop app; it reloads when the UI changes
 npm run dev android          # on a running Android emulator or a phone over USB
 npm run dev ios "iPhone 17"  # in the iOS Simulator
-npm run web                  # only the interface, on sample data, at http://localhost:1420
+npm run web                  # the website, at http://localhost:1420 (add ?mock for sample data)
 ```
 
-In the browser preview, add `?phone` to the address to see the phone layout, or `?blocked` to see the Local Network warning.
+On the website, add `?as=a` and `?as=b` to try two devices in one browser. With `?mock`, add `?phone` for the phone layout or `?blocked` for the Local Network warning.
 
 ### Build
 
@@ -353,8 +362,9 @@ onedrop send --text "Meeting at 5, Room 3" --to "blue fox"
 ## Project structure
 
 ```
-apps/client/            React + TypeScript interface, shared by desktop, phone and the browser preview
+apps/client/            React + TypeScript interface, shared by desktop, phone and the website
   src/                  screens, dialogs, styles, and the sample-data engine for the preview
+  src/web/              the browser engine: relays, rooms, WebRTC, transfers
   src-tauri/            Tauri 2 app in Rust: engine, commands, settings, history
     gen/android/        Android project (Gradle)
     gen/apple/          iOS project (Xcode)
@@ -365,7 +375,7 @@ crates/
 assets/brand/           app and tray icons (SVG)
 docs/                   architecture, protocol and README images
 scripts/app.mjs         the npm run dev / npm run build commands
-.github/workflows/      the release pipeline
+.github/workflows/      the release pipeline (release.yml) and the website (pages.yml)
 dist/                   finished builds (not in git)
 ```
 
@@ -373,7 +383,7 @@ dist/                   finished builds (not in git)
 
 - [x] **Phase 0: core engine and CLI.** Discovery, encrypted QUIC transfers, chunk hashing and resume.
 - [ ] **Phase 1: apps.** Done: macOS, Android and iOS apps with sending, receiving, progress and history; sending files picked on Android; QR connect on phones; menu bar and tray icon, notifications and keep-awake on computers; Android background transfers and sharing from other apps. Next: iPhone background transfers, and testing the Windows and Linux builds.
-- [ ] **Phase 2: website.** Browser to browser and browser to app over WebRTC, with a small signaling server.
+- [x] **Phase 2: website.** Browser to browser and browser to app over WebRTC, found through public Nostr relays, hosted on GitHub Pages.
 - [ ] **Phase 3: hardening.** Done: Android signing and signed desktop auto-update. Next: Apple and Windows signing, store releases, TCP fallback, network chaos tests.
 - [ ] **Phase 4: system integration.** Share sheet, Windows context menu, clipboard sync, several receivers at once.
 

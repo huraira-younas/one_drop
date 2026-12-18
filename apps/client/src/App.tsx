@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { api, inTauri, onFileDrag, onState } from './api';
+import { hideSplash } from './splash';
 import { Logo, Moon, Sun, TabIcons } from './icons';
 import { thisDevice } from './format';
 import { usePresence } from './presence';
@@ -229,6 +230,10 @@ export function App() {
     else apply();
   }, [dark, loaded]);
 
+  useEffect(() => {
+    if (loaded) hideSplash();
+  }, [loaded]);
+
   // The selected device, falling back to the first one found.
   const peers = snap?.peers ?? [];
   const sel = peers.find((p) => p.id === selId) ?? peers[0] ?? null;
@@ -293,7 +298,8 @@ export function App() {
         setDragging(false);
         const target = selRef.current;
         if (!target) return flash('Pick a device first, then drop the files.');
-        run(api.sendPaths(target.id, d.dropped), `Sending to ${target.name}`);
+        const sending = 'files' in d ? api.sendFiles(target.id, d.files) : api.sendPaths(target.id, d.dropped);
+        run(sending, `Sending to ${target.name}`);
       }),
     [flash, run],
   );

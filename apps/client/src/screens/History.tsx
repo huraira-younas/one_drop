@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { Ctx } from '../App';
-import { api } from '../api';
+import { api, inTauri } from '../api';
 import { Icon } from '../icons';
 import { bytes, label, statusLine, when } from '../format';
 import { usePresence } from '../presence';
@@ -50,8 +50,9 @@ function Row({ ctx, h }: { ctx: Ctx; h: Item }) {
   const { run } = ctx;
   // Computers can open and show files. Android can open a received file in
   // another app; it has no folder view, and iOS keeps files in the Files app.
-  const files = ctx.snap.me.kind !== 'mobile';
-  const opens = files || ctx.snap.me.os === 'android';
+  // The website saves to the browser's downloads instead.
+  const files = inTauri && ctx.snap.me.kind !== 'mobile';
+  const opens = files || (inTauri && ctx.snap.me.os === 'android');
   const out = h.dir === 'out';
   const ok = h.status === 'done';
   const size = h.kind === 'text' ? 'Text' : bytes(h.totalBytes);
@@ -85,6 +86,11 @@ function Row({ ctx, h }: { ctx: Ctx; h: Item }) {
           }}
         >
           Open
+        </button>
+      )}
+      {!inTauri && ok && !out && h.kind !== 'text' && (
+        <button className="btn sm" onClick={() => run(api.open(h.id))}>
+          Save
         </button>
       )}
       {files && ok && h.kind !== 'text' && (

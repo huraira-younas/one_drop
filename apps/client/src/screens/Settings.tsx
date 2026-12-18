@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { Ctx } from '../App';
-import { api } from '../api';
+import { api, browsersAllowed, inTauri, onWebsite, setBrowsersAllowed, webPairInfo } from '../api';
 import { Icon } from '../icons';
 import { deviceIcon, model } from '../format';
 import { progressText } from '../updates';
@@ -41,11 +41,11 @@ export function Settings({ ctx }: { ctx: Ctx }) {
           />
         </label>
         <div className="kv">
-          <span>Address</span>
+          <span>{onWebsite ? 'Code' : 'Address'}</span>
           <span className="mono selectable">{snap.me.addresses.join(', ') || 'Not listening yet'}</span>
         </div>
         <div className="kv">
-          <span>Fingerprint</span>
+          <span>{onWebsite ? 'Device id' : 'Fingerprint'}</span>
           <span className="mono selectable">{snap.me.fingerprint}</span>
         </div>
       </div>
@@ -77,7 +77,7 @@ export function Settings({ ctx }: { ctx: Ctx }) {
               {s.saveDir}
             </strong>
           </span>
-          {!phone && (
+          {!phone && inTauri && (
             <button className="btn md" onClick={() => run(api.chooseSaveDir())}>
               Change
             </button>
@@ -104,10 +104,20 @@ export function Settings({ ctx }: { ctx: Ctx }) {
         {s.trusted.length === 0 && <p className="subtle">No trusted devices. Every transfer will ask first.</p>}
       </div>
 
+      {inTauri && <BrowsersCard />}
+
       {ctx.updates.supported && <UpdatesCard ctx={ctx} />}
 
       <p className="foot">
         One Drop {snap.me.version} · files go straight between devices, never through a server
+        {onWebsite && (
+          <>
+            {' · '}
+            <a href="https://github.com/huraira-younas/one_drop/releases/latest" target="_blank" rel="noopener">
+              Get the app
+            </a>
+          </>
+        )}
       </p>
     </section>
   );
@@ -147,6 +157,29 @@ function UpdatesCard({ ctx }: { ctx: Ctx }) {
       </div>
       <p className="subtle">
         Only asks GitHub which version is newest. Updates are signed, and nothing is installed until you choose to.
+      </p>
+    </div>
+  );
+}
+
+/** The app: whether browsers on the One Drop website can find it. */
+function BrowsersCard() {
+  const on = browsersAllowed();
+  const info = webPairInfo();
+  return (
+    <div className="card">
+      <h2>Browsers</h2>
+      <label className="choice">
+        <input type="checkbox" checked={on} onChange={() => setBrowsersAllowed(!on)} />
+        Let browsers on the One Drop website find this device
+      </label>
+      <p className="subtle">
+        {info
+          ? `Browsers on this network find it by themselves. Elsewhere, type ${info.code} on the website.`
+          : on
+            ? 'This system’s web view cannot make direct connections, so browsers cannot reach it.'
+            : 'Turned off. Devices with the One Drop app still find it.'}{' '}
+        Finding each other uses public relays and a STUN server; files go directly between the devices.
       </p>
     </div>
   );

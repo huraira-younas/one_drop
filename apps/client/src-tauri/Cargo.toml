@@ -19,6 +19,7 @@ anyhow = "1.0.105"
 dirs = "7.0.0"
 if-addrs = "0.16.0"
 onedrop-core = { path = "../../../crates/onedrop-core" }
+base64 = "0.22"
 onedrop-proto = { path = "../../../crates/onedrop-proto" }
 qrcode = { version = "0.15", default-features = false }
 quinn = { version = "0.11.12", default-features = false }

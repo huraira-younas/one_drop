@@ -15,6 +15,7 @@ pub mod identity;
 pub mod net;
 pub mod receive;
 pub mod send;
+pub mod webinbox;
 
 mod fsio;
 mod journal;

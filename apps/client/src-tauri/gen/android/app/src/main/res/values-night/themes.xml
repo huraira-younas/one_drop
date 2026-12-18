@@ -1,6 +1,9 @@
 <resources xmlns:tools="http://schemas.android.com/tools">
-    <!-- Base application theme. -->
+    <!-- Base application theme. The window and the system splash use the
+         app's own background (values-night has the dark one), so nothing
+         flashes white while One Drop starts. -->
     <style name="Theme.onedrop_app" parent="Theme.Material3.DayNight.NoActionBar">
-        <!-- Customize your theme here. -->
+        <item name="android:windowBackground">@color/onedrop_background</item>
+        <item name="android:windowSplashScreenBackground" tools:targetApi="31">@color/onedrop_background</item>
     </style>
 </resources>

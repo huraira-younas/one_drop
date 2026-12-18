@@ -1,0 +1,70 @@
+# Builds the One Drop website (the same interface as the app, running on its
+# own in the browser) and publishes it with GitHub Pages:
+#
+#   https://<owner>.github.io/<repository>/
+#
+# Runs on every push to main that changes the interface, and by hand from the
+# Actions tab.
+
+name: Website
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'apps/client/**'
+      - '!apps/client/src-tauri/**'
+      - 'package-lock.json'
+      - '.github/workflows/pages.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install npm packages
+        run: npm ci
+
+      - name: Type-check
+        run: npm run check
+
+      - name: Build the website
+        env:
+          # Pages serves the site from /<repository>/.
+          ONEDROP_WEB_BASE: /${{ github.event.repository.name }}/
+        run: npm run build:web -w @onedrop/client
+
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: apps/client/dist
+
+  deploy:
+    name: Publish
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v5

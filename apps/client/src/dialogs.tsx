@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Ctx } from './App';
-import { api } from './api';
+import { api, inTauri, onWebsite, webPairInfo } from './api';
+import { SITE } from './web/engine';
 import { Icon } from './icons';
 import { ScanOverlay, scanQr } from './scan';
 import { deviceIcon, label, sizeLabel } from './format';
@@ -304,68 +305,97 @@ export function PairDialog({ ctx, close }: { ctx: Ctx; close: () => void }) {
   const [info, setInfo] = useState<PairInfo | null>(null);
   const [address, setAddress] = useState('');
   const [scanning, setScanning] = useState(false);
+  const [busy, setBusy] = useState(false);
   const phone = ctx.snap.me.kind === 'mobile';
+  // The app also has a code for browsers on the One Drop website.
+  const browser = useMemo(() => webPairInfo(), []);
   useEffect(() => {
     ctx.run(api.pairInfo()).then((i) => i && setInfo(i));
   }, []);
   const size = info?.qrSize ?? 21;
+  const site = SITE.replace(/^https:\/\//, '').replace(/\/$/, '');
   return (
-    <Dialog title="Connect a device" close={close}>
+    <Dialog title={onWebsite ? 'Connect with a code' : 'Connect a device'} close={close}>
       {(dismiss) => {
         const added = (id: string, what: string) => {
           ctx.pick(id);
-          ctx.flash(`Added ${what}. Send something to connect.`);
+          ctx.flash(`Found ${what}. Send something to connect.`);
           dismiss();
         };
         const connect = async () => {
+          setBusy(true);
           const id = await ctx.run(api.addAddress(address));
-          if (id) added(id, address.trim());
+          setBusy(false);
+          if (id) added(id, onWebsite ? 'the device' : address.trim());
         };
         const scan = async () => {
           const result = await scanQr(() => setScanning(true));
           setScanning(false);
           if (!result) return;
           if ('error' in result) return ctx.flash(result.error);
-          if (!result.text.startsWith('onedrop://')) return ctx.flash('That QR code is not from One Drop.');
-          const id = await ctx.run(api.addAddress(result.text));
+          const text = result.text;
+          if (!text.startsWith('onedrop://') && !text.includes('#join=')) return ctx.flash('That QR code is not from One Drop.');
+          setBusy(true);
+          const id = await ctx.run(api.addAddress(text));
+          setBusy(false);
           if (id) added(id, 'the device');
         };
         return (
           <>
       {scanning && <ScanOverlay />}
-      <h2>Connect a device</h2>
-      {phone && (
+      <h2>{onWebsite ? 'Connect with a code' : 'Connect a device'}</h2>
+      {phone && inTauri && (
         <button className="btn primary" onClick={scan}>
           Scan a QR code
         </button>
       )}
       {info && (
-        <svg className="qr swap" role="img" aria-label="QR code with this device's address" viewBox={`-2 -2 ${size + 4} ${size + 4}`} width="196" height="196" shapeRendering="crispEdges">
+        <svg className="qr swap" role="img" aria-label={onWebsite ? 'QR code that opens this page with this device’s code' : 'QR code with this device’s address'} viewBox={`-2 -2 ${size + 4} ${size + 4}`} width="196" height="196" shapeRendering="crispEdges">
           <rect x="-2" y="-2" width={size + 4} height={size + 4} fill="#FFFFFF" />
           <path d={info.qrPath} fill="#0F172A" />
         </svg>
       )}
-      <p className="muted" style={{ textAlign: 'center' }}>
-        {phone ? 'Another phone can scan this code to connect.' : 'Scan this code with One Drop on a phone to connect.'} On a
-        computer, type this device’s address there:{' '}
-        <span className="mono selectable" style={{ color: 'var(--text)' }}>
-          {info?.addresses.join(', ') || '…'}
-        </span>
-      </p>
+      {onWebsite ? (
+        <p className="muted" style={{ textAlign: 'center' }}>
+          Scan this with the other device’s camera, or open <span className="mono">{site}</span> there and type this
+          code:{' '}
+          <span className="mono selectable" style={{ color: 'var(--text)', fontWeight: 600 }}>
+            {info?.addresses[0] ?? '…'}
+          </span>
+        </p>
+      ) : (
+        <p className="muted" style={{ textAlign: 'center' }}>
+          {phone ? 'Another phone can scan this code to connect.' : 'Scan this code with One Drop on a phone to connect.'} On a
+          computer, type this device’s address there:{' '}
+          <span className="mono selectable" style={{ color: 'var(--text)' }}>
+            {info?.addresses.join(', ') || '…'}
+          </span>
+        </p>
+      )}
+      {browser && (
+        <p className="muted small" style={{ textAlign: 'center' }}>
+          No app there? Open <span className="mono">{site}</span> in a browser and type{' '}
+          <span className="mono selectable" style={{ color: 'var(--text)', fontWeight: 600 }}>
+            {browser.code}
+          </span>
+        </p>
+      )}
       <label className="field">
-        Or type the other device’s address
+        {onWebsite ? 'Or type the other device’s code' : 'Or type the other device’s address or code'}
         <span className="actions">
           <input
             className="input mono"
             style={{ flex: '1 1 auto' }}
-            placeholder="192.168.1.50"
-            inputMode="decimal"
+            placeholder={onWebsite ? 'K7P2-9XQM' : '192.168.1.50'}
+            autoCapitalize="characters"
+            autoCorrect="off"
+            spellCheck={false}
             value={address}
             onChange={(e) => setAddress(e.target.value)}
-            onKeyDown={(e) => e.key === 'Enter' && connect()}
+            onKeyDown={(e) => e.key === 'Enter' && !busy && connect()}
           />
-          <button className="btn primary" disabled={!address.trim()} onClick={connect}>
-            Connect
+          <button className="btn primary" disabled={!address.trim() || busy} onClick={connect}>
+            {busy ? 'Looking…' : 'Connect'}
           </button>
         </span>
       </label>

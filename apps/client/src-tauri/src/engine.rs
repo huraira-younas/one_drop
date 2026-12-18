@@ -238,6 +238,12 @@ impl Engine {
         local_device_info(&self.identity, st.settings.name.as_deref(), self.kind)
     }
 
+    /// Where received files go now.
+    pub fn current_save_dir(&self) -> PathBuf {
+        let st = self.st();
+        self.save_dir(&st)
+    }
+
     fn save_dir(&self, st: &State) -> PathBuf {
         st.settings
             .save_dir
@@ -1733,6 +1739,15 @@ impl Engine {
                 Appearance::Dark => Some(tauri::Theme::Dark),
             };
             let _ = window.set_theme(theme);
+            // What shows before the page paints: the app's own background,
+            // never a white flash in dark mode.
+            let dark = theme.or_else(|| window.theme().ok()) == Some(tauri::Theme::Dark);
+            let bg = if dark {
+                tauri::window::Color(0x0b, 0x11, 0x20, 0xff)
+            } else {
+                tauri::window::Color(0xf5, 0xf7, 0xfb, 0xff)
+            };
+            let _ = window.set_background_color(Some(bg));
         }
     }
 

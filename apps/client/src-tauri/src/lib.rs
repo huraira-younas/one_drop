@@ -14,6 +14,7 @@ mod store;
 #[cfg(desktop)]
 mod tray;
 mod update;
+mod websave;
 
 use tauri::Manager;
 
@@ -46,6 +47,7 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .plugin(update::plugin())
         .manage(update::Found::default())
+        .manage(websave::WebSaves::default())
         // Closing the window keeps One Drop receiving in the tray.
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event
@@ -96,6 +98,14 @@ pub fn run() {
             commands::untrust,
             commands::pair_info,
             commands::add_address,
+            websave::web_save_begin,
+            websave::web_save_file,
+            websave::web_save_chunk,
+            websave::web_save_close,
+            websave::web_save_end,
+            websave::web_save_abort,
+            websave::web_open,
+            websave::web_reveal,
         ])
         .build(tauri::generate_context!())
         .expect("error while starting One Drop")
