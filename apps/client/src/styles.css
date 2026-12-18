@@ -1549,6 +1549,16 @@ textarea.input {
   overflow-y: auto;
 }
 
+.share-what {
+  margin: -4px 0 4px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
 .share-gone {
   margin-left: auto;
   font-size: 13px;

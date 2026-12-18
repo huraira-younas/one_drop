@@ -4,7 +4,7 @@ import { api } from './api';
 import { Icon } from './icons';
 import { ScanOverlay, scanQr } from './scan';
 import { deviceIcon, label, sizeLabel } from './format';
-import type { Item, PairInfo, Pairing, Peer } from './types';
+import type { Item, PairInfo, Pairing, Peer, Shared } from './types';
 
 /** A modal: a centred card on desktop, a bottom sheet on phones. Escape or
  *  a click outside closes it. It animates out first; `close` runs after.
@@ -202,7 +202,7 @@ export function PairingDialog({ pairing, gone, close }: { pairing: Pairing; gone
 }
 
 /** Something shared from another app: pick the device to send it to. */
-export function ShareDialog({ ctx, label, close }: { ctx: Ctx; label: string; close: () => void }) {
+export function ShareDialog({ ctx, shared, close }: { ctx: Ctx; shared: Shared; close: () => void }) {
   // Rows never move under a finger: devices keep the order they appeared
   // in, new ones go last, and one that leaves stays as a disabled row.
   const [rows, setRows] = useState<Peer[]>(ctx.snap.peers);
@@ -219,7 +219,7 @@ export function ShareDialog({ ctx, label, close }: { ctx: Ctx; label: string; cl
     <Dialog title="Send" close={close}>
       {(dismiss) => {
         const send = async (peer: Peer) => {
-          const id = await ctx.run(api.sendShared(peer.id));
+          const id = await ctx.run(api.sendShared(peer.id, shared.id));
           if (id) {
             ctx.flash(`Sending to ${peer.name}`);
             dismiss();
@@ -227,7 +227,12 @@ export function ShareDialog({ ctx, label, close }: { ctx: Ctx; label: string; cl
         };
         return (
           <>
-      <h2 className="ellipsis">Send {label}</h2>
+      <h2 className="ellipsis">Send {shared.label}</h2>
+      {shared.lines.length > 0 && (
+        <p className="muted share-what" key={shared.id}>
+          {shared.lines.length > 1 ? shared.lines.join(' · ') : shared.lines[0]}
+        </p>
+      )}
       <div className="share-list">
         {rows.map((p) => (
           <button key={p.id} className="btn share-peer" disabled={!here(p)} onClick={() => send(p)}>

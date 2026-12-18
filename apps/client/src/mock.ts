@@ -74,7 +74,9 @@ export function createMock() {
       ? [{ peerId: 'panda', peerName: 'Red Panda', code: '640 218' }]
       : [],
     // Add ?share to the address to see a file shared from another app.
-    shared: new URLSearchParams(location.search).has('share') ? 'IMG_2041.jpg' : null,
+    shared: new URLSearchParams(location.search).has('share')
+      ? { id: 1, label: '3 files', lines: ['IMG_2041.jpg', 'IMG_2042.jpg', 'Trip notes.pdf'] }
+      : null,
     // Add ?blocked to the address to see the local network warning.
     network: {
       listening: true,
@@ -156,8 +158,10 @@ export function createMock() {
         : newItem(peerId, { name: 'holiday-video.mov', totalBytes: 1843 * MB }),
     send_paths: ({ peerId, paths }) =>
       newItem(peerId, { name: String(paths[0]).split('/').pop(), totalBytes: 120 * MB }),
-    send_shared: ({ peerId }) => {
-      const name = snap.shared ?? 'file';
+    send_shared: ({ peerId, id }) => {
+      const shared = snap.shared;
+      if (!shared || shared.id !== id) throw 'Something else was just shared. Check it, then pick a device again.';
+      const name = shared.label;
       snap.shared = null;
       return newItem(peerId, { name, totalBytes: 4 * MB });
     },

@@ -26,7 +26,14 @@ pub fn run() {
         .with_writer(std::io::stderr)
         .init();
 
-    let builder = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // Opening One Drop again, while it runs in the tray, shows its window
+    // instead of starting a second copy on the same identity.
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        tray::show(app);
+    }));
+    let builder = builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init());

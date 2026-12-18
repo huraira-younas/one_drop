@@ -3,12 +3,14 @@ package com.onedrop.client
 import android.Manifest
 import android.app.Activity
 import android.content.ActivityNotFoundException
+import android.content.ContentResolver
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.OpenableColumns
+import android.system.Os
 import android.webkit.MimeTypeMap
 import androidx.activity.result.ActivityResult
 import androidx.core.app.ActivityCompat
@@ -76,12 +78,23 @@ class OneDropPlugin(private val activity: Activity) : Plugin(activity) {
     invoke.resolve(ret)
   }
 
-  /** Opens each file for reading; Rust takes over the descriptors. */
+  /** Opens each file for reading; Rust takes over the descriptors. Files in
+   *  One Drop's own storage are refused: another app could share a link to
+   *  them to get this phone's identity key or history sent away. */
   private fun open(uris: List<Uri>): JSArray {
     val files = JSArray()
     for (uri in uris) {
       try {
+        if (!fromElsewhere(uri)) {
+          Logger.error("refused a link into One Drop's own files")
+          continue
+        }
         val pfd = activity.contentResolver.openFileDescriptor(uri, "r") ?: continue
+        if (inOwnStorage(pfd.fd)) {
+          pfd.close()
+          Logger.error("refused a file in One Drop's own storage")
+          continue
+        }
         val file = JSObject()
         file.put("name", displayName(uri))
         file.put("fd", pfd.detachFd())
@@ -91,6 +104,36 @@ class OneDropPlugin(private val activity: Activity) : Plugin(activity) {
       }
     }
     return files
+  }
+
+  /** Only content:// links, and none served by One Drop itself. */
+  private fun fromElsewhere(uri: Uri): Boolean {
+    if (uri.scheme != ContentResolver.SCHEME_CONTENT) return false
+    val authority = uri.authority ?: return false
+    return authority.split(';').none { it in ownAuthorities }
+  }
+
+  private val ownAuthorities: Set<String> by lazy {
+    val own = mutableSetOf("${activity.packageName}.fileprovider")
+    try {
+      @Suppress("DEPRECATION")
+      val info = activity.packageManager.getPackageInfo(activity.packageName, PackageManager.GET_PROVIDERS)
+      info.providers?.forEach { p -> p.authority?.split(';')?.let { own.addAll(it) } }
+    } catch (e: Exception) {
+      Logger.error("cannot list own providers: ${e.message}")
+    }
+    own
+  }
+
+  /** Whether an open file lives in this app's private storage. Fails closed. */
+  private fun inOwnStorage(fd: Int): Boolean {
+    val path = try {
+      Os.readlink("/proc/self/fd/$fd")
+    } catch (e: Exception) {
+      return true
+    }
+    val pkg = activity.packageName
+    return path.startsWith("/data/") && (path.contains("/$pkg/") || path.endsWith("/$pkg"))
   }
 
   // ---- sharing to One Drop from other apps ----
@@ -145,13 +188,15 @@ class OneDropPlugin(private val activity: Activity) : Plugin(activity) {
     return uri.lastPathSegment?.substringAfterLast('/') ?: "file"
   }
 
-  /** The shared Downloads folder. Android 11 and later let any app add
-   *  files there; Rust checks that it really can. */
+  /** The shared Downloads folder, where Android 11 and later let any app
+   *  add files (Rust checks that it really can), and this app's own
+   *  Downloads folder on shared storage, for older Android versions. */
   @Command
   fun sharedDownloads(invoke: Invoke) {
     val ret = JSObject()
     @Suppress("DEPRECATION")
     ret.put("path", Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).absolutePath)
+    activity.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)?.let { ret.put("fallback", it.absolutePath) }
     invoke.resolve(ret)
   }
 
@@ -201,6 +246,9 @@ class OneDropPlugin(private val activity: Activity) : Plugin(activity) {
       invoke.resolve()
     } catch (e: ActivityNotFoundException) {
       invoke.reject("No app on this phone can open this file")
+    } catch (e: IllegalArgumentException) {
+      // Outside the folders other apps may be given files from.
+      invoke.reject("Other apps cannot open files in this folder")
     } catch (e: Exception) {
       invoke.reject(e.message ?: "Cannot open this file")
     }

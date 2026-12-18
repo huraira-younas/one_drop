@@ -152,6 +152,8 @@ sequenceDiagram
 - **Nothing overwritten.** Each received folder goes into a new folder (`Photos (1)` if `Photos` exists) and a file never replaces another, so a sender cannot add files to your folders. The save folder cannot be your home folder, a system folder or a settings folder such as `Library`, `AppData` or `.ssh`.
 - **Marked as downloaded.** Received files carry the system's download mark (quarantine on macOS, Mark of the Web on Windows), so Gatekeeper or SmartScreen checks them before they run. **Open** shows apps, scripts and other files that can run code in their folder instead of starting them.
 - **Limits for strangers.** The receiver caps connections, waiting offers, names, offer sizes and timeouts, so a device on the same Wi‑Fi cannot freeze or fill it up. Trusted devices are not held back by these limits. Partial files nobody resumes are deleted after 7 days.
+- **Sharing on Android.** One Drop accepts files that other apps share with it, but never a link into its own storage, so an app cannot use a share to send away this phone's identity key or history. What is about to be sent is listed by name before you pick a device.
+- **QR codes.** A scanned code counts as checking the device, so it is only accepted when it points to an address on the local network.
 - **Signed updates.** The desktop app installs only updates signed with the project's update key, and the signature names the version, so an old release cannot be passed off as new. The update check only asks GitHub which version is newest; it can be turned off in Settings.
 
 ### Architecture
@@ -174,7 +176,7 @@ More detail: [Architecture](docs/ARCHITECTURE.md) · [Protocol](docs/PROTOCOL.md
 |---|---|
 | macOS | `~/Downloads/One Drop` (you can change it in Settings) |
 | iOS | The app's `Documents` folder, shown in the Files app |
-| Android | `Download/One Drop` (Android 11 and later), otherwise the app's own `Received` folder |
+| Android | `Download/One Drop` on Android 11 and later, where other apps with access to your files can see them; on older versions, `Android/data/com.onedrop.client/files/Download` |
 
 ## Build from source
 

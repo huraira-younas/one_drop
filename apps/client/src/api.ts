@@ -82,7 +82,7 @@ export const api = {
   pickAndSend: (peerId: string, folder: boolean) =>
     call<string | null>('pick_and_send', { peerId, folder }),
   sendText: (peerId: string, text: string) => call<string>('send_text', { peerId, text }),
-  sendShared: (peerId: string) => call<string>('send_shared', { peerId }),
+  sendShared: (peerId: string, id: number) => call<string>('send_shared', { peerId, id }),
   dropShared: () => call<void>('drop_shared'),
   respond: (id: string, accept: boolean, trust: boolean) =>
     call<void>('respond_offer', { id, accept, trust }),

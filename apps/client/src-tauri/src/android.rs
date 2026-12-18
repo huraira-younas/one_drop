@@ -95,25 +95,31 @@ pub fn open_file(app: &AppHandle, path: &Path) -> Result<()> {
 }
 
 #[derive(Deserialize)]
-struct Dir {
+struct Dirs {
     path: std::path::PathBuf,
+    fallback: Option<std::path::PathBuf>,
 }
 
-/// `One Drop` in the shared Downloads folder, if this app may add files
-/// there (Android 11 and later let any app do so without a permission).
+/// Where received files go: `One Drop` in the shared Downloads folder when
+/// this app may add files there (Android 11 and later), else this app's own
+/// Downloads folder on shared storage, which other apps can't list.
 pub fn downloads_dir(app: &AppHandle) -> Option<std::path::PathBuf> {
-    let shared: Dir = app
+    let dirs: Dirs = app
         .state::<Native>()
         .0
         .run_mobile_plugin("sharedDownloads", ())
         .ok()?;
-    let dir = shared.path.join("One Drop");
-    std::fs::create_dir_all(&dir).ok()?;
-    // Creating a folder is not proof of being allowed to write files.
+    std::iter::once(dirs.path.join("One Drop"))
+        .chain(dirs.fallback)
+        .find(|dir| writable(dir))
+}
+
+/// Creating a folder is not proof of being allowed to write files in it.
+fn writable(dir: &std::path::Path) -> bool {
     let probe = dir.join(".onedrop-probe");
-    std::fs::write(&probe, b"").ok()?;
+    let ok = std::fs::create_dir_all(dir).is_ok() && std::fs::write(&probe, b"").is_ok();
     let _ = std::fs::remove_file(&probe);
-    Some(dir)
+    ok
 }
 
 #[derive(Serialize)]

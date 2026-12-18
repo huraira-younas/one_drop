@@ -430,7 +430,7 @@ export function App() {
         />
       )}
       {snap.shared && !confirming && !reviewing && !sheet && !pairingShown && (
-        <ShareDialog ctx={ctx} label={snap.shared} close={() => void ctx.run(api.dropShared())} />
+        <ShareDialog ctx={ctx} shared={snap.shared} close={() => void ctx.run(api.dropShared())} />
       )}
       {sheet === 'text' && sel && <TextDialog ctx={ctx} peer={sel} close={() => setSheet(null)} />}
       {sheet === 'pair' && <PairDialog ctx={ctx} close={() => setSheet(null)} />}

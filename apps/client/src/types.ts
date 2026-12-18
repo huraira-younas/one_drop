@@ -107,7 +107,17 @@ export interface Snapshot {
   network: NetworkView;
   pairing: Pairing[];
   /** What another app shared with One Drop, waiting for a device. */
-  shared: string | null;
+  shared: Shared | null;
+}
+
+/** Something another app shared with One Drop. */
+export interface Shared {
+  /** Changes when another share replaces it. */
+  id: number;
+  /** "photo.jpg", "3 files", "a link" or "a text". */
+  label: string;
+  /** File names, or the start of the text. */
+  lines: string[];
 }
 
 /** A newer desktop version on GitHub. */

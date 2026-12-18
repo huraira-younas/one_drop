@@ -33,7 +33,7 @@ use tokio::sync::{Notify, oneshot};
 
 use crate::model::{
     Appearance, Dir, Item, Kind, Me, NetworkView, PairingView, PeerView, Settings, SettingsView,
-    Snapshot, Status, TrustedDevice, Visibility,
+    SharedView, Snapshot, Status, TrustedDevice, Visibility,
 };
 use crate::store;
 
@@ -102,8 +102,10 @@ struct State {
     /// Open files of outgoing items that have no paths, kept so a paused
     /// or broken send can go on; closed once the item is done or removed.
     opened: HashMap<String, Vec<OpenFile>>,
-    /// What another app shared with One Drop, until the user picks a device.
-    shared: Option<Outgoing>,
+    /// What another app shared with One Drop, until the user picks a
+    /// device, with a number that changes when another share replaces it.
+    shared: Option<(u32, Outgoing)>,
+    shares: u32,
 }
 
 struct Pairing {
@@ -654,13 +656,7 @@ impl Engine {
                     code: p.code.clone(),
                 })
                 .collect(),
-            shared: st.shared.as_ref().map(|what| match what {
-                Outgoing::Open(files) if files.len() == 1 => files[0].name.clone(),
-                Outgoing::Open(files) => format!("{} files", files.len()),
-                Outgoing::Paths(paths) => format!("{} items", paths.len()),
-                Outgoing::Text(text) if text.trim().starts_with("http") => "a link".into(),
-                Outgoing::Text(_) => "a text".into(),
-            }),
+            shared: st.shared.as_ref().map(|(id, what)| shared_view(*id, what)),
         };
         // Full texts stay here; the UI shows the preview and copies through
         // a command, so a few long texts cannot slow every refresh.
@@ -1575,15 +1571,24 @@ impl Engine {
     /// Keeps what another app shared until the user picks a device.
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     pub fn set_shared(&self, what: Outgoing) {
-        self.update(|st| st.shared = Some(what));
+        self.update(|st| {
+            st.shares = st.shares.wrapping_add(1);
+            st.shared = Some((st.shares, what));
+        });
         self.ask_attention();
     }
 
-    /// Sends what was shared to a device.
-    pub fn send_shared(self: &Arc<Self>, peer_id: &str) -> Result<String> {
-        let what = self
-            .update(|st| st.shared.take())
-            .ok_or_else(|| anyhow!("Nothing is waiting to be sent"))?;
+    /// Sends what was shared to a device: the share the user looked at,
+    /// not one that replaced it a moment ago.
+    pub fn send_shared(self: &Arc<Self>, peer_id: &str, id: u32) -> Result<String> {
+        let what = self.update(|st| match &st.shared {
+            Some((now, _)) if *now == id => Ok(st.shared.take().map(|(_, what)| what)),
+            Some(_) => Err(anyhow!(
+                "Something else was just shared. Check it, then pick a device again."
+            )),
+            None => Ok(None),
+        })?;
+        let what = what.ok_or_else(|| anyhow!("Nothing is waiting to be sent"))?;
         self.send_to(peer_id, what)
     }
 
@@ -1761,6 +1766,11 @@ impl Engine {
                     .map(|ip| SocketAddr::new(ip, DEFAULT_PORT))
             })
             .map_err(|_| anyhow!("Type an address like 192.168.1.50"))?;
+        // A scanned code marks its device as checked, so it must point into
+        // this network: a code on a poster cannot send files to the internet.
+        if fingerprint.is_some() && !is_local(addr.ip()) {
+            bail!("That code points outside this network");
+        }
         let id = match fingerprint {
             Some(fp) => fp.device_id().to_hex(),
             None => format!("manual:{addr}"),
@@ -2021,6 +2031,61 @@ fn default_save_dir(app: &AppHandle, data_dir: &Path) -> PathBuf {
     dir.unwrap_or_else(|| data_dir.join("Received"))
 }
 
+/// Addresses a device on this network can have: private, link-local,
+/// loopback, and the shared range VPNs such as Tailscale use.
+fn is_local(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let [a, b, ..] = v4.octets();
+            v4.is_private()
+                || v4.is_link_local()
+                || v4.is_loopback()
+                || (a == 100 && (64..128).contains(&b))
+        }
+        IpAddr::V6(v6) => {
+            let first = v6.segments()[0];
+            v6.is_loopback() || (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+/// What the share sheet shows about something shared from another app.
+fn shared_view(id: u32, what: &Outgoing) -> SharedView {
+    const LINES: usize = 50;
+    let (label, lines) = match what {
+        Outgoing::Open(files) => (
+            if files.len() == 1 {
+                files[0].name.clone()
+            } else {
+                format!("{} files", files.len())
+            },
+            files.iter().take(LINES).map(|f| f.name.clone()).collect(),
+        ),
+        Outgoing::Paths(paths) => (
+            format!("{} items", paths.len()),
+            paths
+                .iter()
+                .take(LINES)
+                .map(|p| {
+                    p.file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned()
+                })
+                .collect(),
+        ),
+        Outgoing::Text(text) => (
+            if text.trim().starts_with("http") {
+                "a link".into()
+            } else {
+                "a text".into()
+            },
+            vec![text.chars().take(400).collect()],
+        ),
+    };
+    SharedView { id, label, lines }
+}
+
 /// IPv4 LAN addresses, for showing and pairing.
 fn local_ips() -> Vec<IpAddr> {
     let mut ips: Vec<IpAddr> = if_addrs::get_if_addrs()
@@ -2089,6 +2154,42 @@ fn friendly(err: &str, peer: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scanned_codes_stay_on_the_local_network() {
+        for ok in [
+            "192.168.1.5",
+            "10.0.0.2",
+            "172.20.1.1",
+            "169.254.3.4",
+            "100.101.1.2",
+            "127.0.0.1",
+            "fe80::1",
+            "fd12::3",
+            "::1",
+        ] {
+            assert!(is_local(ok.parse().unwrap()), "{ok}");
+        }
+        for bad in [
+            "8.8.8.8",
+            "172.32.0.1",
+            "100.128.0.1",
+            "2001:db8::1",
+            "203.0.113.9",
+        ] {
+            assert!(!is_local(bad.parse().unwrap()), "{bad}");
+        }
+    }
+
+    #[test]
+    fn share_sheet_lists_names_and_text() {
+        let text = shared_view(3, &Outgoing::Text("https://example.com".into()));
+        assert_eq!((text.id, text.label.as_str()), (3, "a link"));
+        assert_eq!(text.lines, vec!["https://example.com".to_string()]);
+        let long = shared_view(4, &Outgoing::Text("x".repeat(1000)));
+        assert_eq!(long.label, "a text");
+        assert_eq!(long.lines[0].len(), 400);
+    }
 
     #[test]
     fn previews_keep_to_the_first_line() {

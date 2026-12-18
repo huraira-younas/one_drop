@@ -18,9 +18,21 @@ pub struct Snapshot {
     /// Devices connecting to this one right now that may ask the user to
     /// compare the code first.
     pub pairing: Vec<PairingView>,
-    /// What another app shared with One Drop, waiting for a device: a
-    /// label such as "photo.jpg", "3 files" or "a link".
-    pub shared: Option<String>,
+    /// What another app shared with One Drop, waiting for a device.
+    pub shared: Option<SharedView>,
+}
+
+/// Something another app shared with One Drop.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SharedView {
+    /// Changes when another share replaces it, so a tap meant for one
+    /// cannot send the other.
+    pub id: u32,
+    /// "photo.jpg", "3 files", "a link" or "a text".
+    pub label: String,
+    /// File names, or the start of the text, so the user sees what goes.
+    pub lines: Vec<String>,
 }
 
 /// A device connecting to this one whose user may be comparing the code.

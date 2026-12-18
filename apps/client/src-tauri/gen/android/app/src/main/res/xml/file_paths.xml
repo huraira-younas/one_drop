@@ -1,9 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Folders whose files One Drop can hand to other apps ("Open"): shared
-     storage, where received files go, and the app's own storage. -->
+<!-- The only folders whose files One Drop hands to other apps ("Open"): where
+     received files are saved. Never the app's private storage. -->
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
-  <external-path name="shared" path="." />
-  <files-path name="app_files" path="." />
-  <external-files-path name="app_external" path="." />
-  <cache-path name="cache" path="." />
+  <external-path name="received" path="Download/One Drop/" />
+  <external-files-path name="received_app" path="Download/" />
 </paths>
