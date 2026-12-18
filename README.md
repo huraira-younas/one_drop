@@ -254,13 +254,13 @@ To try the pipeline without publishing, open **Actions → Release → Run workf
 
 ### Signing secrets
 
-Every secret is optional. Without them the release still builds, with the drawbacks in the last column. Add them under **Settings → Secrets and variables → Actions**. Files go in as base64 text, for example `base64 -i upload-key.jks | pbcopy`.
+Every secret is optional. Without them the release still builds, with the drawbacks in the last column. Add them under **Settings → Secrets and variables → Actions**. The workflow hands each secret only to the build step that needs it and deletes the decoded Android key when that step ends. Files go in as base64 text, for example `base64 -i upload-key.jks | pbcopy`.
 
 | Secrets | What they do | Without them |
 |---|---|---|
 | `ANDROID_KEYSTORE` (the `.jks` file), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD` | Sign the APK with your own key, so each release installs over the last one | A new throwaway key each release: people must uninstall before they update |
 | `APPLE_CERTIFICATE` (Developer ID `.p12`), `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD` (app-specific password), `APPLE_TEAM_ID` | Sign and notarize the macOS app | Signed ad hoc: people allow it once under System Settings → Privacy & Security |
-| `IOS_CERTIFICATE` (`.p12`), `IOS_CERTIFICATE_PASSWORD`, `IOS_MOBILE_PROVISION` (`.mobileprovision`), `APPLE_DEVELOPMENT_TEAM` | Sign the `.ipa` for the iPhones in the profile. The repository variable `IOS_EXPORT_METHOD` picks the export (default `release-testing`; `app-store-connect` for TestFlight) | An unsigned `.ipa`, which AltStore or Sideloadly can sign with your own Apple ID |
+| `IOS_CERTIFICATE` (`.p12`), `IOS_CERTIFICATE_PASSWORD`, `IOS_MOBILE_PROVISION` (`.mobileprovision`), `APPLE_DEVELOPMENT_TEAM` | Sign the `.ipa`. The repository variable `IOS_EXPORT_METHOD` picks the export: `app-store-connect` (default, for TestFlight) or `release-testing` (ad hoc). An ad hoc `.ipa` lists the registered iPhones' device IDs, and releases are public, so use it only if that is fine | An unsigned `.ipa`, which AltStore or Sideloadly can sign with your own Apple ID |
 
 Make an Android key once and keep it safe; a lost key means people must reinstall:
 

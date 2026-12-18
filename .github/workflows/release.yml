@@ -34,6 +34,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Check the tag
         if: github.ref_type == 'tag'
@@ -80,36 +82,38 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - uses: ./.github/actions/setup
         with:
           cache-key: ${{ matrix.name }}
 
-      # With a Developer ID certificate the app is signed and notarized. Without
-      # one it is signed ad hoc, and people open it from Privacy & Security.
-      - name: macOS signing
-        if: runner.os == 'macOS'
-        shell: bash
-        env:
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: |
-          if [ -n "$APPLE_CERTIFICATE" ]; then
-            for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
-              if [ -n "${!name}" ]; then echo "$name=${!name}" >> "$GITHUB_ENV"; fi
-            done
-          else
-            echo "APPLE_SIGNING_IDENTITY=-" >> "$GITHUB_ENV"
-            echo "::warning title=macOS signing::APPLE_CERTIFICATE is not set, so the macOS app is signed ad hoc and macOS will ask people to allow it."
-          fi
-
+      # With a Developer ID certificate the macOS app is signed and notarized.
+      # Without one it is signed ad hoc, and people allow it once in Privacy &
+      # Security. Signing secrets reach this step only, and only on macOS.
       - name: Build
         shell: bash
+        env:
+          SECRET_APPLE_CERTIFICATE: ${{ matrix.name == 'macOS' && secrets.APPLE_CERTIFICATE || '' }}
+          SECRET_APPLE_CERTIFICATE_PASSWORD: ${{ matrix.name == 'macOS' && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
+          SECRET_APPLE_SIGNING_IDENTITY: ${{ matrix.name == 'macOS' && secrets.APPLE_SIGNING_IDENTITY || '' }}
+          SECRET_APPLE_ID: ${{ matrix.name == 'macOS' && secrets.APPLE_ID || '' }}
+          SECRET_APPLE_PASSWORD: ${{ matrix.name == 'macOS' && secrets.APPLE_PASSWORD || '' }}
+          SECRET_APPLE_TEAM_ID: ${{ matrix.name == 'macOS' && secrets.APPLE_TEAM_ID || '' }}
         run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+            if [ -n "$SECRET_APPLE_CERTIFICATE" ]; then
+              # Pass on only the secrets that are set; Tauri treats an empty one as present.
+              for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+                secret="SECRET_$name"
+                if [ -n "${!secret}" ]; then export "$name=${!secret}"; fi
+              done
+            else
+              export APPLE_SIGNING_IDENTITY=-
+              echo "::warning title=macOS signing::APPLE_CERTIFICATE is not set, so the macOS app is signed ad hoc and macOS will ask people to allow it."
+            fi
+          fi
           args="${{ matrix.build }}"
           # Windows installers (.msi) only take numeric versions, so beta tags get the .exe installer only.
           if [ "$RUNNER_OS" = Windows ] && [[ "$ONEDROP_VERSION" == *-* ]]; then
@@ -129,6 +133,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       # Three Android targets in release mode need more room than the runner leaves free.
       - name: Free disk space
@@ -146,7 +152,8 @@ jobs:
 
       # Phones only install an update signed with the same key, so releases need
       # a fixed key. Without one the APK gets this runner's throwaway debug key.
-      - name: Android signing
+      # The key reaches this step only and is deleted right after it.
+      - name: Build
         env:
           ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -154,19 +161,24 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           if [ -n "$ANDROID_KEYSTORE" ]; then
-            echo "$ANDROID_KEYSTORE" | base64 --decode > "$RUNNER_TEMP/release.jks"
-            {
-              echo "storeFile=$RUNNER_TEMP/release.jks"
-              echo "storePassword=$ANDROID_KEYSTORE_PASSWORD"
-              echo "keyAlias=$ANDROID_KEY_ALIAS"
-              echo "keyPassword=${ANDROID_KEY_PASSWORD:-$ANDROID_KEYSTORE_PASSWORD}"
-            } > apps/client/src-tauri/gen/android/keystore.properties
+            (
+              umask 077
+              echo "$ANDROID_KEYSTORE" | base64 --decode > "$RUNNER_TEMP/release.jks"
+              {
+                echo "storeFile=$RUNNER_TEMP/release.jks"
+                echo "storePassword=$ANDROID_KEYSTORE_PASSWORD"
+                echo "keyAlias=$ANDROID_KEY_ALIAS"
+                echo "keyPassword=${ANDROID_KEY_PASSWORD:-$ANDROID_KEYSTORE_PASSWORD}"
+              } > apps/client/src-tauri/gen/android/keystore.properties
+            )
           else
             echo "::warning title=Android signing::ANDROID_KEYSTORE is not set, so the APK is signed with a throwaway debug key. Phones cannot install a later release over it."
           fi
+          npm run build apk universal
 
-      - name: Build
-        run: npm run build apk universal
+      - name: Delete the signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.jks" apps/client/src-tauri/gen/android/keystore.properties
 
       - uses: actions/upload-artifact@v7
         with:
@@ -180,6 +192,8 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - uses: ./.github/actions/setup
         with:
@@ -188,29 +202,29 @@ jobs:
       - name: Install XcodeGen
         run: brew install xcodegen
 
-      # With a certificate and provisioning profile the .ipa is signed for the
-      # devices in that profile. Without them it is unsigned, for tools such as
-      # AltStore or Sideloadly that sign it with the user's own Apple ID.
-      - name: iOS signing
-        env:
-          IOS_CERTIFICATE: ${{ secrets.IOS_CERTIFICATE }}
-          IOS_CERTIFICATE_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
-          IOS_MOBILE_PROVISION: ${{ secrets.IOS_MOBILE_PROVISION }}
-          APPLE_DEVELOPMENT_TEAM: ${{ secrets.APPLE_DEVELOPMENT_TEAM }}
-          EXPORT_METHOD: ${{ vars.IOS_EXPORT_METHOD || 'release-testing' }}
-        run: |
-          if [ -n "$IOS_CERTIFICATE" ] && [ -n "$IOS_MOBILE_PROVISION" ] && [ -n "$APPLE_DEVELOPMENT_TEAM" ]; then
-            for name in IOS_CERTIFICATE IOS_CERTIFICATE_PASSWORD IOS_MOBILE_PROVISION APPLE_DEVELOPMENT_TEAM; do
-              echo "$name=${!name}" >> "$GITHUB_ENV"
-            done
-            echo "IPA_ARGS=-- ipa --export-method $EXPORT_METHOD" >> "$GITHUB_ENV"
-          else
-            echo "IPA_ARGS=ipa unsigned" >> "$GITHUB_ENV"
-            echo "::warning title=iOS signing::IOS_CERTIFICATE, IOS_MOBILE_PROVISION or APPLE_DEVELOPMENT_TEAM is not set, so the .ipa is unsigned."
-          fi
-
+      # With a certificate and provisioning profile the .ipa is signed. Without
+      # them it is unsigned, for tools such as AltStore or Sideloadly that sign
+      # it with the user's own Apple ID. The secrets reach this step only.
       - name: Build
-        run: npm run build $IPA_ARGS
+        env:
+          SECRET_IOS_CERTIFICATE: ${{ secrets.IOS_CERTIFICATE }}
+          SECRET_IOS_CERTIFICATE_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
+          SECRET_IOS_MOBILE_PROVISION: ${{ secrets.IOS_MOBILE_PROVISION }}
+          SECRET_APPLE_DEVELOPMENT_TEAM: ${{ secrets.APPLE_DEVELOPMENT_TEAM }}
+          # app-store-connect keeps registered device IDs out of the public .ipa;
+          # release-testing (ad hoc) embeds them.
+          EXPORT_METHOD: ${{ vars.IOS_EXPORT_METHOD || 'app-store-connect' }}
+        run: |
+          if [ -n "$SECRET_IOS_CERTIFICATE" ] && [ -n "$SECRET_IOS_MOBILE_PROVISION" ] && [ -n "$SECRET_APPLE_DEVELOPMENT_TEAM" ]; then
+            export IOS_CERTIFICATE="$SECRET_IOS_CERTIFICATE"
+            export IOS_CERTIFICATE_PASSWORD="$SECRET_IOS_CERTIFICATE_PASSWORD"
+            export IOS_MOBILE_PROVISION="$SECRET_IOS_MOBILE_PROVISION"
+            export APPLE_DEVELOPMENT_TEAM="$SECRET_APPLE_DEVELOPMENT_TEAM"
+            npm run build -- ipa --export-method "$EXPORT_METHOD"
+          else
+            echo "::warning title=iOS signing::IOS_CERTIFICATE, IOS_MOBILE_PROVISION or APPLE_DEVELOPMENT_TEAM is not set, so the .ipa is unsigned."
+            npm run build ipa unsigned
+          fi
 
       - uses: actions/upload-artifact@v7
         with:

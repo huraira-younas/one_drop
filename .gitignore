@@ -25,5 +25,19 @@ Thumbs.db
 .env.*
 !.env.example
 keystore.properties
+local.properties
 *.jks
 *.keystore
+*.p12
+*.pfx
+*.p8
+*.pem
+*.key
+*.mobileprovision
+*.provisionprofile
+.claude/settings.local.json
+
+# Built apps (they belong on the Releases page)
+*.apk
+*.aab
+*.ipa
