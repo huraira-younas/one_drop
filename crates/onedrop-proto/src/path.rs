@@ -4,6 +4,10 @@
 //! components that are safe to join onto the save folder on every OS, or
 //! rejects it.
 
+use unicode_normalization::UnicodeNormalization;
+
+use crate::text::is_invisible_format;
+
 /// Longest allowed path component, in bytes.
 pub const MAX_COMPONENT_BYTES: usize = 255;
 
@@ -32,9 +36,11 @@ pub enum PathError {
 /// Splits `raw` on `/` and `\` and sanitizes every component.
 ///
 /// Rejects empty paths, absolute paths, drive letters, `.`/`..`, empty
-/// components and control characters. Replaces characters Windows forbids
-/// (`< > : " | ? *`) with `_`, strips trailing dots and spaces, and prefixes
-/// Windows reserved names (`CON`, `NUL`, `COM1`, ...) with `_`.
+/// components and control characters. Normalizes to Unicode NFC, drops
+/// invisible format characters (bidi overrides and the like), replaces
+/// characters Windows forbids (`< > : " | ? *`) with `_`, strips trailing
+/// dots and spaces, and prefixes Windows reserved names (`CON`, `NUL`,
+/// `COM1`, ...) with `_`.
 pub fn sanitize_rel_path(raw: &str) -> Result<Vec<String>, PathError> {
     if raw.is_empty() {
         return Err(PathError::Empty);
@@ -64,7 +70,8 @@ pub fn sanitize_component(part: &str) -> Result<String, PathError> {
         return Err(PathError::ControlChar);
     }
     let mut s: String = part
-        .chars()
+        .nfc()
+        .filter(|c| !is_invisible_format(*c))
         .map(|c| match c {
             '<' | '>' | ':' | '"' | '|' | '?' | '*' => '_',
             c => c,
@@ -93,9 +100,13 @@ fn is_windows_reserved(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or(name).trim_end();
     let upper = stem.to_ascii_uppercase();
     match upper.as_str() {
-        "CON" | "PRN" | "AUX" | "NUL" => true,
-        s if s.len() == 4 && (s.starts_with("COM") || s.starts_with("LPT")) => {
-            matches!(s.as_bytes()[3], b'1'..=b'9')
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$" => true,
+        s if s.starts_with("COM") || s.starts_with("LPT") => {
+            let mut rest = s[3..].chars();
+            matches!(
+                (rest.next(), rest.next()),
+                (Some('0'..='9' | '\u{00B9}' | '\u{00B2}' | '\u{00B3}'), None)
+            )
         }
         _ => false,
     }
@@ -166,7 +177,31 @@ mod tests {
         assert_eq!(ok("nul.txt"), ["_nul.txt"]);
         assert_eq!(ok("dir/Com1.log"), ["dir", "_Com1.log"]);
         assert_eq!(ok("COM10"), ["COM10"]);
+        assert_eq!(ok("com0.txt"), ["_com0.txt"]);
+        assert_eq!(ok("LPT0"), ["_LPT0"]);
+        assert_eq!(ok("a\u{2029}b\u{3164}"), ["ab"]);
         assert_eq!(ok("CONSOLE.txt"), ["CONSOLE.txt"]);
+        assert_eq!(ok("conin$"), ["_conin$"]);
+        assert_eq!(ok("CONOUT$.txt"), ["_CONOUT$.txt"]);
+        assert_eq!(ok("COM\u{00B9}"), ["_COM\u{00B9}"]);
+        assert_eq!(ok("lpt\u{00B3}.txt"), ["_lpt\u{00B3}.txt"]);
+    }
+
+    #[test]
+    fn removes_invisible_tricks_and_normalizes() {
+        assert_eq!(ok("Invoice\u{202E}fdp.exe"), ["Invoicefdp.exe"]);
+        assert_eq!(ok("a\u{200B}b"), ["ab"]);
+        // "é" as e + combining accent becomes the single code point.
+        assert_eq!(ok("cafe\u{0301}.txt"), ["caf\u{00E9}.txt"]);
+        assert_eq!(
+            sanitize_rel_path("\u{202E}"),
+            Err(PathError::EmptyComponent)
+        );
+        // Hiding ".." behind an invisible character still gets nowhere.
+        assert_eq!(
+            sanitize_rel_path(".\u{200B}."),
+            Err(PathError::EmptyComponent)
+        );
     }
 
     #[test]

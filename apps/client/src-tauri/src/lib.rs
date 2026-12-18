@@ -8,6 +8,7 @@ mod engine;
 mod localnet;
 mod model;
 mod store;
+mod update;
 
 use tauri::Manager;
 
@@ -20,10 +21,16 @@ pub fn run() {
         .with_writer(std::io::stderr)
         .init();
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_clipboard_manager::init());
+    #[cfg(desktop)]
+    let builder = builder
+        .plugin(update::plugin())
+        .manage(update::Found::default());
+
+    builder
         .setup(|app| {
             let engine = engine::Engine::new(app.handle().clone())?;
             engine.apply_theme();
@@ -50,6 +57,11 @@ pub fn run() {
             commands::set_appearance,
             commands::set_visibility,
             commands::set_auto_accept,
+            commands::set_check_updates,
+            commands::confirm_code,
+            update::check_update,
+            update::install_update,
+            update::open_release_notes,
             commands::choose_save_dir,
             commands::untrust,
             commands::pair_info,

@@ -220,10 +220,12 @@ if (mode === 'dev') {
   process.exit(0);
 }
 
-const common = [
-  ...(debug ? ['--debug'] : []),
-  ...(VERSION_OVERRIDE ? ['--config', JSON.stringify({ version: VERSION })] : []),
-];
+// Settings that override tauri.conf.json for this build only.
+const configArgs = (extra = {}) => {
+  const config = { ...(VERSION_OVERRIDE ? { version: VERSION } : {}), ...extra };
+  return Object.keys(config).length ? ['--config', JSON.stringify(config)] : [];
+};
+const common = [...(debug ? ['--debug'] : []), ...configArgs()];
 const suffix = debug ? '-debug' : '';
 let outputs = [];
 
@@ -239,9 +241,20 @@ switch (target) {
       targetArgs.push('--target', rustTarget);
       spawnSync('rustup', ['target', 'add', 'aarch64-apple-darwin', 'x86_64-apple-darwin'], { cwd: ROOT, env, stdio: 'inherit' });
     }
-    tauri(['build', ...common, ...targetArgs, ...passthrough], env);
+    // With the update signing key, also build the signed packages the
+    // in-app updater downloads (.app.tar.gz on macOS) and their .sig files.
+    const updates = Boolean(env.TAURI_SIGNING_PRIVATE_KEY);
+    const desktopCommon = [
+      ...(debug ? ['--debug'] : []),
+      ...configArgs(updates ? { bundle: { createUpdaterArtifacts: true } } : {}),
+    ];
+    tauri(['build', ...desktopCommon, ...targetArgs, ...passthrough], env);
     const bundle = join(ROOT, 'target', ...(rustTarget ? [rustTarget] : []), debug ? 'debug' : 'release', 'bundle');
-    outputs = findNew(bundle, /\.(dmg|msi|exe|AppImage|deb|rpm)$/).map((file) => [file, desktopName(file)]);
+    const cpu = rustTarget?.startsWith('universal') ? 'universal' : undefined;
+    // Only packages and their signatures: the .deb bundler leaves its own
+    // control.tar.gz and data.tar.gz behind, which must not be published.
+    const packages = /\.(dmg|msi|exe|AppImage|deb|rpm|app\.tar\.gz)(\.sig)?$/;
+    outputs = findNew(bundle, packages).map((file) => [file, desktopName(file, cpu)]);
     break;
   }
 
@@ -309,13 +322,14 @@ for (const [from, name] of outputs) {
 console.log('');
 
 // OneDrop-<version>-<os>-<cpu>.<ext>, from Tauri names such as "One Drop_0.1.0_x64_en-US.msi".
-function desktopName(file) {
+// `cpu` names the architecture when the file name does not (One Drop.app.tar.gz).
+function desktopName(file, cpu) {
   const name = basename(file);
   const token = name.match(/universal|aarch64|arm64|x86_64|amd64|x64|i686|i386|x86/)?.[0];
-  const cpu = { aarch64: 'arm64', x86_64: 'x64', amd64: 'x64', i686: 'x86', i386: 'x86' }[token] ?? token ?? process.arch;
+  const arch = { aarch64: 'arm64', x86_64: 'x64', amd64: 'x64', i686: 'x86', i386: 'x86' }[token] ?? token ?? cpu ?? process.arch;
   const os = { mac: 'macos', windows: 'windows', linux: 'linux' }[HOST];
-  const ext = name.endsWith('-setup.exe') ? '-setup.exe' : name.slice(name.lastIndexOf('.'));
-  return `OneDrop-${VERSION}-${os}-${cpu}${suffix}${ext}`;
+  const ext = name.match(/(-setup\.exe|\.app\.tar\.gz|\.[A-Za-z]+)(\.sig)?$/)?.[0] ?? '';
+  return `OneDrop-${VERSION}-${os}-${arch}${suffix}${ext}`;
 }
 
 // Files under `dir` whose names match `pattern` and that this build wrote.

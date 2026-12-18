@@ -109,7 +109,10 @@ fn service_info(
         ("t", kind_str(device.kind).to_owned()),
         ("os", os_str(device.os).to_owned()),
         ("fp", fingerprint.to_hex()),
-        ("vis", if trusted_only { "trusted" } else { "all" }.to_owned()),
+        (
+            "vis",
+            if trusted_only { "trusted" } else { "all" }.to_owned(),
+        ),
     ]
     .into_iter()
     .map(|(k, v)| (k.to_owned(), v))
@@ -202,8 +205,14 @@ impl Watcher {
     }
 }
 
+/// Most addresses kept for one device.
+const MAX_ADDRS: usize = 8;
+
 fn parse(service: &mdns_sd::ResolvedService) -> Option<Peer> {
-    if service.get_property_val_str("v")? != PROTOCOL_VERSION.to_string() {
+    // Devices on other protocol versions are still listed, so sending to
+    // one explains that it needs an update instead of it being invisible.
+    let version: u16 = service.get_property_val_str("v")?.parse().ok()?;
+    if version == 0 {
         return None;
     }
     let fingerprint = Fingerprint::from_hex(service.get_property_val_str("fp")?).ok()?;
@@ -219,20 +228,20 @@ fn parse(service: &mdns_sd::ResolvedService) -> Option<Peer> {
         .map(|ip| SocketAddr::new(IpAddr::V4(ip), port))
         .collect();
     addrs.sort();
+    addrs.truncate(MAX_ADDRS);
     if addrs.is_empty() {
         return None;
     }
+    let mut device = DeviceInfo {
+        id,
+        name: service.get_property_val_str("n").unwrap_or("").to_owned(),
+        kind: parse_kind(service.get_property_val_str("t").unwrap_or("")),
+        os: parse_os(service.get_property_val_str("os").unwrap_or("")),
+        app_version: String::new(),
+    };
+    device.sanitize();
     Some(Peer {
-        device: DeviceInfo {
-            id,
-            name: service
-                .get_property_val_str("n")
-                .unwrap_or("Unknown")
-                .to_owned(),
-            kind: parse_kind(service.get_property_val_str("t").unwrap_or("")),
-            os: parse_os(service.get_property_val_str("os").unwrap_or("")),
-            app_version: String::new(),
-        },
+        device,
         fingerprint,
         addrs,
         trusted_only: service.get_property_val_str("vis") == Some("trusted"),

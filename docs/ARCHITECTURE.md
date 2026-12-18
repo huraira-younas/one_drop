@@ -153,10 +153,14 @@ If public Wi‑Fi uses "AP isolation" (devices cannot reach each other), the UI 
 
 - On first launch, the app creates a device key pair and a self-signed certificate. `device_id = hash(public key)`.
 - QUIC TLS uses a custom verifier. The certificate fingerprint is **pinned** to the one from discovery or the QR code (TOFU: trust on first use).
-- On the first pairing, both screens show the same 6-digit verification code for the user to compare. This protects against MITM, especially on public Wi‑Fi.
+- On the first pairing, both screens show the same 6-digit verification code for the user to compare. This protects against MITM, especially on public Wi‑Fi. The code mixes in a random nonce from each side, with the sender committing to its nonce first, so an attacker in the middle cannot make the codes match (see PROTOCOL.md §2). The sender's user compares the code before the first send to a device, and the offer (file names included) leaves only after a yes; the receiver shows its code while the sender checks.
 - TLS crypto currently uses `ring` (X25519 key exchange), because it builds for Android and iOS without cmake. Phase 3 moves to `aws-lc-rs` for post-quantum (ML-KEM) key exchange.
-- Nothing is saved without the receiver's approval.
-- File name sanitization: `../`, absolute paths, Windows reserved names (`CON`, `NUL`…) and overlong paths are all blocked or fixed.
+- Nothing is saved without the receiver's approval, or a trusted device with auto-accept on. Trust is stored by certificate; a new device that borrows a trusted name gets a warning and cannot be trusted from that dialog.
+- File name sanitization: `../`, absolute paths, drive letters, Windows reserved names (`CON`, `NUL`, `CONIN$`…), invisible bidi characters and overlong paths are all blocked or fixed. Names are NFC-normalized; entries that would land on the same name, such as case-only twins on a case-insensitive disk, get numbered names.
+- Saving never merges or overwrites: each received top-level folder becomes a new folder, files get numbered names, and the save folder may not be home, a system folder or a settings folder. Folders are created without following symbolic links. A resumed transfer goes back to its folder only if that folder's file system identity is unchanged.
+- Received files carry the OS download mark (macOS quarantine, Windows Zone.Identifier). **Open** launches only types that are just shown (pictures, video, sound, PDF, text, office documents); everything else, unknown types included, is revealed in its folder instead.
+- Before a transfer is accepted, a peer gets a 2 MiB window, no data streams and short timeouts; new addresses must answer a QUIC retry, and the receiver caps TLS handshakes (64, 8 per address, 5 s each), connections from untrusted devices (24, 6 per address), waiting offers from untrusted devices (4, 2 per device), large offers from untrusted devices being read (64 MiB in all), offer size (100,000 entries, 2M chunks) and peer-supplied strings. Trusted devices are exempt from all but the short handshake cap, so strangers cannot lock them out.
+- Desktop updates: the app installs only packages signed with the project's minisign key (`requireSignedVersion`, so the signature also names the version), downloaded from the GitHub release. Phones update by installing the new release.
 - Web: signaling over WSS, random room codes, and WebRTC encrypted with DTLS.
 
 ---

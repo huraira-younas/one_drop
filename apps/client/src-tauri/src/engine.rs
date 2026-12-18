@@ -15,15 +15,16 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use onedrop_core::discovery::{self, Advertiser, PeerEvent, kind_str, os_str};
-use onedrop_core::events::{self, Event};
+use onedrop_core::events::{self, Event, OfferContent, OfferSummary};
 use onedrop_core::net::{client_endpoint, server_endpoint};
-use onedrop_core::receive::{Receiver, ReceiverConfig};
+use onedrop_core::receive::{Receiver, ReceiverConfig, STALE_PARTIAL_AGE, clean_stale_partials};
 use onedrop_core::send::{Declined, Payload, SendOptions, send};
 use onedrop_core::{APP_VERSION, Identity, local_device_info};
-use onedrop_proto::sas::{format_code, verification_code};
+use onedrop_proto::sas::format_code;
+use onedrop_proto::text::{MAX_NAME_CHARS, clean_label};
 use onedrop_proto::{
-    DEFAULT_PORT, DeclineReason, DeviceId, DeviceInfo, DeviceKind, EntryKind, Fingerprint,
-    MAX_INLINE_TEXT, Offer, OfferEntry, OfferPayload, Os, TransferId,
+    DEFAULT_PORT, DeclineReason, DeviceId, DeviceInfo, DeviceKind, Fingerprint, MAX_INLINE_TEXT,
+    Os, TransferId,
 };
 use quinn::{Endpoint, VarInt};
 use serde::Serialize;
@@ -31,8 +32,8 @@ use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::{Notify, oneshot};
 
 use crate::model::{
-    Appearance, Dir, Item, Kind, Me, NetworkView, PeerView, Settings, SettingsView, Snapshot,
-    Status, TrustedDevice, Visibility,
+    Appearance, Dir, Item, Kind, Me, NetworkView, PairingView, PeerView, Settings, SettingsView,
+    Snapshot, Status, TrustedDevice, Visibility,
 };
 use crate::store;
 
@@ -40,6 +41,20 @@ use crate::store;
 const TICK: Duration = Duration::from_millis(120);
 /// Items sent to the UI; older ones stay on disk.
 const ITEMS_SHOWN: usize = 300;
+
+/// Most devices listed at once, and addresses kept per device.
+const MAX_PEERS: usize = 64;
+
+/// Received or sent texts whose full text stays in the history.
+const TEXTS_KEPT: usize = 100;
+const MAX_PEER_ADDRS: usize = 6;
+/// Items kept in memory and history; older finished ones are dropped.
+const MAX_ITEMS: usize = 500;
+/// Devices remembered as checked by code.
+const MAX_VERIFIED: usize = 500;
+/// A connecting device is shown with its code only if no offer follows
+/// this fast, which means its user is comparing codes.
+const PAIRING_SHOW_AFTER: Duration = Duration::from_millis(700);
 /// QUIC close code the sender uses when the user pauses or cancels.
 const CLOSE_STOPPED: u32 = 1;
 
@@ -76,6 +91,18 @@ struct State {
     meters: HashMap<String, Meter>,
     advertiser: Option<Advertiser>,
     network: NetworkView,
+    /// Outgoing transfers waiting for this user to compare the code, by
+    /// item id, with the device they go to.
+    confirms: HashMap<String, (oneshot::Sender<bool>, String)>,
+    /// Devices connecting to this one, by device id, until their offer
+    /// arrives or they leave.
+    pairing: HashMap<String, Pairing>,
+}
+
+struct Pairing {
+    name: String,
+    code: String,
+    since: Instant,
 }
 
 #[derive(Debug, Clone)]
@@ -140,10 +167,7 @@ pub struct PairInfo {
 
 impl Engine {
     pub fn new(app: AppHandle) -> Result<Arc<Self>> {
-        let data_dir = app
-            .path()
-            .app_data_dir()
-            .context("no app data folder")?;
+        let data_dir = app.path().app_data_dir().context("no app data folder")?;
         std::fs::create_dir_all(&data_dir)
             .with_context(|| format!("creating {}", data_dir.display()))?;
         let identity = Identity::load_or_create(&data_dir)?;
@@ -206,6 +230,7 @@ impl Engine {
         st.settings
             .save_dir
             .clone()
+            .filter(|dir| check_save_dir(dir).is_ok())
             .unwrap_or_else(|| self.default_save_dir.clone())
     }
 
@@ -234,13 +259,27 @@ impl Engine {
         if let Err(err) = std::fs::create_dir_all(&save_dir) {
             tracing::warn!("creating {}: {err}", save_dir.display());
         }
+        {
+            // Before the receiver starts, so it never resumes a file that
+            // is being deleted.
+            let save_dir = save_dir.clone();
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                clean_stale_partials(&save_dir, STALE_PARTIAL_AGE)
+            })
+            .await;
+        }
         let (tx, mut rx) = events::channel();
         let receiver = Arc::new(Receiver::new(
             endpoint,
-            ReceiverConfig { save_dir, device },
+            ReceiverConfig {
+                save_dir,
+                device,
+                fingerprint: self.identity.fingerprint(),
+            },
             tx,
         ));
         let _ = self.receiver.set(receiver.clone());
+        self.sync_trusted();
         self.update(|st| {
             st.port = port;
             st.network.listening = true;
@@ -365,15 +404,55 @@ impl Engine {
         self.update(|st| match event {
             PeerEvent::Found(found) => {
                 let id = found.device.id.to_hex();
+                if !st.peers.contains_key(&id) && st.peers.len() >= MAX_PEERS {
+                    // Strangers cannot crowd out a trusted device.
+                    let trusted = |id: &str| st.settings.trusted.iter().any(|t| t.id == id);
+                    let spare = trusted(&id)
+                        .then(|| {
+                            st.peers
+                                .iter()
+                                .find(|(pid, p)| !p.manual && !trusted(pid))
+                                .map(|(pid, _)| pid.clone())
+                        })
+                        .flatten();
+                    match spare {
+                        Some(spare) => {
+                            st.peers.remove(&spare);
+                        }
+                        None => {
+                            tracing::info!("too many devices nearby; not listing more");
+                            return;
+                        }
+                    }
+                }
                 // A device we first reached by address is now discovered.
                 st.peers
                     .retain(|_, p| !(p.manual && p.info.id == found.device.id));
+                // Known addresses still announced come first, then new ones,
+                // then known ones no longer announced (the device may have
+                // moved, or the record may be forged). A forged record can
+                // add a wrong address but not remove the right one, and
+                // sends pin the fingerprint, so a wrong address only fails.
+                let old = st
+                    .peers
+                    .get(&id)
+                    .map(|p| p.addrs.clone())
+                    .unwrap_or_default();
+                let (still, gone): (Vec<_>, Vec<_>) =
+                    old.into_iter().partition(|a| found.addrs.contains(a));
+                let mut addrs = still;
+                for addr in found.addrs.into_iter().chain(gone) {
+                    if !addrs.contains(&addr) {
+                        addrs.push(addr);
+                    }
+                }
+                addrs.truncate(MAX_PEER_ADDRS);
                 st.peers.insert(
                     id,
                     Peer {
                         info: found.device,
                         fingerprint: Some(found.fingerprint),
-                        addrs: found.addrs,
+                        addrs,
                         trusted_only: found.trusted_only,
                         manual: false,
                     },
@@ -397,6 +476,12 @@ impl Engine {
             n += 1;
             if n.is_multiple_of(16) {
                 self.housekeeping();
+            }
+            if self.st().pairing.values().any(|p| {
+                p.since.elapsed() >= PAIRING_SHOW_AFTER
+                    && p.since.elapsed() < PAIRING_SHOW_AFTER + TICK
+            }) {
+                self.dirty.store(true, Ordering::Relaxed);
             }
             if n % 16 == 8 && self.history_dirty.swap(false, Ordering::Relaxed) {
                 self.save_history();
@@ -425,10 +510,36 @@ impl Engine {
             if let Some(item) = item_mut(&mut st.items, &id) {
                 set_status(item, Status::Failed);
                 item.error = Some("The request expired. Ask them to send it again.".into());
-                item.code = None;
+                forget_offer_details(item);
+            }
+        }
+        // A connection that went quiet without saying goodbye.
+        let before = st.pairing.len();
+        st.pairing.retain(|_, p| {
+            p.since.elapsed() < onedrop_core::send::CONFIRM_TIMEOUT + Duration::from_secs(30)
+        });
+        changed |= st.pairing.len() != before;
+        // Keep history bounded: drop the oldest finished items.
+        while st.items.len() > MAX_ITEMS {
+            match st.items.iter().rposition(|i| !i.status.is_running()) {
+                Some(oldest) => {
+                    st.items.remove(oldest);
+                    changed = true;
+                }
+                None => break,
             }
         }
         let State { items, meters, .. } = &mut *st;
+        // Keep the full text of the newest texts only; older ones keep their
+        // preview.
+        for item in items
+            .iter_mut()
+            .filter(|i| i.text.is_some())
+            .skip(TEXTS_KEPT)
+        {
+            item.text = None;
+            changed = true;
+        }
         for item in items.iter_mut().filter(|i| i.status == Status::Active) {
             if item.speed > 0.0
                 && meters
@@ -461,7 +572,7 @@ impl Engine {
     }
 
     pub fn snapshot(&self) -> Snapshot {
-        let st = self.st();
+        let mut st = self.st();
         let me = self.me(&st);
         let trusted: HashSet<&str> = st.settings.trusted.iter().map(|t| t.id.as_str()).collect();
         let mut peers: Vec<PeerView> = st
@@ -476,11 +587,17 @@ impl Engine {
                 addrs: p.addrs.iter().map(ToString::to_string).collect(),
                 trusted: trusted.contains(id.as_str()),
                 manual: p.manual,
+                name_clash: !trusted.contains(id.as_str())
+                    && st
+                        .settings
+                        .trusted
+                        .iter()
+                        .any(|t| t.name.trim().eq_ignore_ascii_case(p.info.name.trim())),
             })
             .collect();
         peers.sort_by_key(|p| (p.name.to_lowercase(), p.id.clone()));
         let port = st.port;
-        Snapshot {
+        let mut snapshot = Snapshot {
             me: Me {
                 id: me.id.to_hex(),
                 name: me.name,
@@ -490,7 +607,10 @@ impl Engine {
                 addresses: if port == 0 {
                     Vec::new()
                 } else {
-                    local_ips().iter().map(|ip| format!("{ip}:{port}")).collect()
+                    local_ips()
+                        .iter()
+                        .map(|ip| format!("{ip}:{port}"))
+                        .collect()
                 },
                 version: APP_VERSION,
             },
@@ -505,11 +625,36 @@ impl Engine {
                 auto_accept: st.settings.auto_accept,
                 save_dir: self.save_dir(&st).display().to_string(),
                 trusted: st.settings.trusted.clone(),
+                check_updates: st.settings.check_updates,
             },
             peers,
-            items: st.items.iter().take(ITEMS_SHOWN).cloned().collect(),
+            items: Vec::new(),
             network: st.network.clone(),
-        }
+            pairing: st
+                .pairing
+                .iter()
+                .filter(|(_, p)| p.since.elapsed() >= PAIRING_SHOW_AFTER)
+                .map(|(id, p)| PairingView {
+                    peer_id: id.clone(),
+                    peer_name: p.name.clone(),
+                    code: p.code.clone(),
+                })
+                .collect(),
+        };
+        // Full texts stay here; the UI shows the preview and copies through
+        // a command, so a few long texts cannot slow every refresh.
+        snapshot.items = st
+            .items
+            .iter_mut()
+            .take(ITEMS_SHOWN)
+            .map(|item| {
+                let text = item.text.take();
+                let view = item.clone();
+                item.text = text;
+                view
+            })
+            .collect();
+        snapshot
     }
 
     // ---- receiving --------------------------------------------------------
@@ -520,8 +665,9 @@ impl Engine {
                 peer,
                 fingerprint,
                 offer,
+                code,
                 respond,
-            } => self.on_offer(peer, fingerprint, offer, respond),
+            } => self.on_offer(peer, fingerprint, offer, code, respond),
             Event::TextReceived { peer, text } => {
                 let peer_id = peer.id.to_hex();
                 self.update(|st| {
@@ -553,6 +699,7 @@ impl Engine {
                         item.resumed_bytes = resumed_bytes;
                         item.done_bytes = resumed_bytes;
                         item.code = None;
+                        item.peer_fingerprint = None;
                     }
                 });
             }
@@ -642,7 +789,53 @@ impl Engine {
                 });
                 self.history_dirty.store(true, Ordering::Relaxed);
             }
-            Event::Connected { .. } => {}
+            Event::Connected {
+                peer,
+                fingerprint,
+                code,
+                ..
+            } => {
+                let id = fingerprint.device_id().to_hex();
+                self.update(|st| {
+                    let trusted = st.settings.trusted.iter().any(|t| t.id == id);
+                    // In trusted-only mode strangers are turned away anyway.
+                    if st.settings.visibility == Visibility::Trusted && !trusted {
+                        return;
+                    }
+                    st.pairing.insert(
+                        id,
+                        Pairing {
+                            name: peer.name,
+                            code: format_code(code),
+                            since: Instant::now(),
+                        },
+                    );
+                });
+            }
+            Event::Disconnected { fingerprint } => {
+                let id = fingerprint.device_id().to_hex();
+                self.update(|st| st.pairing.remove(&id));
+            }
+            Event::OfferWithdrawn { transfer_id } => {
+                let id = transfer_id.to_hex();
+                self.update(|st| {
+                    st.offers.remove(&id);
+                    // Accepted a moment too late counts too: no data came.
+                    st.meters.remove(&id);
+                    if let Some(item) = item_mut(&mut st.items, &id)
+                        && matches!(item.status, Status::Waiting | Status::Active)
+                    {
+                        set_status(item, Status::Cancelled);
+                        item.speed = 0.0;
+                        item.code = None;
+                        item.error =
+                            Some(format!("{} stopped before you answered", item.peer_name));
+                        forget_offer_details(item);
+                    }
+                });
+                self.history_dirty.store(true, Ordering::Relaxed);
+            }
+            Event::ConfirmCode { .. } => {}
         }
     }
 
@@ -650,11 +843,11 @@ impl Engine {
         &self,
         peer: DeviceInfo,
         fingerprint: Fingerprint,
-        offer: Offer,
+        offer: OfferSummary,
+        code: u32,
         respond: oneshot::Sender<bool>,
     ) {
         let peer_id = fingerprint.device_id().to_hex();
-        let code = format_code(verification_code(&self.identity.fingerprint(), &fingerprint));
         let mut item = Item {
             id: offer.transfer_id.to_hex(),
             dir: Dir::In,
@@ -670,30 +863,41 @@ impl Engine {
             speed: 0.0,
             status: Status::Waiting,
             error: None,
-            code: Some(code),
+            code: Some(format_code(code)),
             at: now_ms(),
             sources: Vec::new(),
             location: None,
+            peer_fingerprint: Some(short_fingerprint(&fingerprint)),
+            peer_trusted: false,
+            name_clash: false,
+            confirm: false,
         };
-        match &offer.payload {
-            OfferPayload::Text { text } => {
+        match offer.content {
+            OfferContent::Text(text) => {
                 item.kind = Kind::Text;
-                item.name = preview(text);
-                item.text = Some(text.clone());
+                item.name = preview(&text);
+                item.text = Some(text);
             }
-            OfferPayload::Files {
-                entries,
+            OfferContent::Files {
+                tops,
+                top_count,
+                folder,
+                files,
                 total_bytes,
+                ..
             } => {
-                let (kind, name, count) = describe_entries(entries);
-                item.kind = kind;
-                item.name = name;
-                item.count = count;
-                item.total_bytes = *total_bytes;
+                let name = tops.into_iter().next().unwrap_or_default();
+                (item.kind, item.name, item.count) = match (top_count, folder) {
+                    (1, true) => (Kind::Folder, name, clamp_u32(files)),
+                    (1, false) => (Kind::File, name, 1),
+                    _ => (Kind::Files, format!("{top_count} items"), clamp_u32(files)),
+                };
+                item.total_bytes = total_bytes;
             }
         }
 
         let (ask, settings_changed) = self.update(|st| {
+            st.pairing.remove(&peer_id);
             let mut settings_changed = false;
             let trusted = match st.settings.trusted.iter_mut().find(|t| t.id == peer_id) {
                 Some(t) => {
@@ -705,6 +909,14 @@ impl Engine {
                 }
                 None => false,
             };
+            item.peer_trusted = trusted;
+            // A stranger using the name of a device the user trusts.
+            item.name_clash = !trusted
+                && st
+                    .settings
+                    .trusted
+                    .iter()
+                    .any(|t| t.name.trim().eq_ignore_ascii_case(peer.name.trim()));
             // A new try of a transfer that dropped replaces the old entry.
             st.items.retain(|i| {
                 !(i.dir == Dir::In
@@ -716,12 +928,21 @@ impl Engine {
             if st.settings.visibility == Visibility::Trusted && !trusted {
                 let _ = respond.send(false);
                 set_status(&mut item, Status::Declined);
-                item.code = None;
+                forget_offer_details(&mut item);
                 item.error = Some("Declined: only trusted devices can send to you".into());
+                // One such note is enough, the newest; strangers knocking
+                // again and again, with new identities too, must not fill
+                // the history.
+                st.items.retain(|i| {
+                    !(i.dir == Dir::In
+                        && i.status == Status::Declined
+                        && i.error.as_deref() == item.error.as_deref())
+                });
             } else if trusted && st.settings.auto_accept {
                 let _ = respond.send(true);
                 set_status(&mut item, Status::Active);
                 item.code = None;
+                item.peer_fingerprint = None;
             } else {
                 st.offers.insert(item.id.clone(), respond);
                 ask = true;
@@ -759,11 +980,16 @@ impl Engine {
             if !accept {
                 let _ = tx.send(false);
                 set_status(item, Status::Declined);
+                forget_offer_details(item);
                 return Ok(());
             }
+            // Never trust a device that only borrowed a trusted one's name.
+            let trust = trust && !item.name_clash;
+            item.peer_fingerprint = None;
             if tx.send(true).is_err() {
                 set_status(item, Status::Failed);
                 item.error = Some("The request expired. Ask them to send it again.".into());
+                forget_offer_details(item);
                 return Ok(());
             }
             set_status(item, Status::Active);
@@ -789,6 +1015,45 @@ impl Engine {
         self.history_dirty.store(true, Ordering::Relaxed);
         if trust_changed {
             self.save_settings();
+            self.sync_trusted();
+        }
+        Ok(())
+    }
+
+    /// Tells the receiver which devices are trusted, so they skip the
+    /// limits meant for strangers.
+    fn sync_trusted(&self) {
+        let Some(receiver) = self.receiver.get() else {
+            return;
+        };
+        let ids: Vec<DeviceId> = self
+            .st()
+            .settings
+            .trusted
+            .iter()
+            .filter_map(|t| DeviceId::from_hex(&t.id).ok())
+            .collect();
+        receiver.set_trusted(ids);
+    }
+
+    /// The user compared the code for an outgoing transfer (`ok`), or saw
+    /// a different one.
+    pub fn confirm_code(&self, id: &str, ok: bool) -> Result<()> {
+        let (tx, peer_id) = self
+            .update(|st| {
+                let found = st.confirms.remove(id);
+                if let Some(item) = item_mut(&mut st.items, id) {
+                    item.confirm = false;
+                }
+                found
+            })
+            .ok_or_else(|| anyhow!("That transfer is no longer waiting"))?;
+        if !ok {
+            drop(tx);
+            return self.cancel(id);
+        }
+        if tx.send(true).is_ok() {
+            self.mark_verified(peer_id);
         }
         Ok(())
     }
@@ -827,6 +1092,10 @@ impl Engine {
             at: now_ms(),
             sources: Vec::new(),
             location: None,
+            peer_fingerprint: None,
+            peer_trusted: false,
+            name_clash: false,
+            confirm: false,
         };
         match &what {
             Outgoing::Text(text) => {
@@ -893,7 +1162,14 @@ impl Engine {
             let st = self.st();
             self.me(&st)
         };
-        let opts = SendOptions::default();
+        // Ask the user to compare codes unless they already did for this
+        // device, or trust it.
+        let opts = SendOptions {
+            confirm: !peer
+                .fingerprint
+                .is_some_and(|fp| self.is_verified(&fp.device_id().to_hex())),
+            ..SendOptions::default()
+        };
         let (tx, mut rx) = events::channel();
         let mut result = Err(anyhow!("no address for {}", peer.info.name));
         if stopped_early {
@@ -936,12 +1212,43 @@ impl Engine {
         self.finish_send(&id, result.map(|outcome| outcome.total_bytes));
     }
 
+    fn is_verified(&self, device_id: &str) -> bool {
+        let st = self.st();
+        st.settings.trusted.iter().any(|t| t.id == device_id)
+            || st.settings.verified.iter().any(|v| v == device_id)
+    }
+
     fn on_send_event(&self, id: &str, addr: SocketAddr, event: Event) {
         match event {
-            Event::Connected {
-                peer, fingerprint, ..
+            Event::ConfirmCode {
+                fingerprint,
+                code,
+                respond,
+                ..
             } => {
-                let code = format_code(verification_code(&self.identity.fingerprint(), &fingerprint));
+                let device_id = fingerprint.device_id().to_hex();
+                // A device added by address may turn out to be one the user
+                // already checked.
+                if self.is_verified(&device_id) {
+                    let _ = respond.send(true);
+                    return;
+                }
+                self.update(|st| {
+                    if let Some(item) = item_mut(&mut st.items, id) {
+                        item.confirm = true;
+                        item.code = Some(format_code(code));
+                    }
+                    st.confirms.insert(id.to_owned(), (respond, device_id));
+                });
+                self.ask_attention();
+            }
+            Event::Connected {
+                peer,
+                fingerprint,
+                code,
+                ..
+            } => {
+                let code = format_code(code);
                 let real_id = fingerprint.device_id().to_hex();
                 self.update(|st| {
                     let Some(item) = item_mut(&mut st.items, id) else {
@@ -1002,6 +1309,10 @@ impl Engine {
         self.update(|st| {
             st.sends.remove(id);
             st.meters.remove(id);
+            st.confirms.remove(id);
+            if let Some(item) = item_mut(&mut st.items, id) {
+                item.confirm = false;
+            }
             let stop = st.stopping.remove(id);
             let Some(item) = item_mut(&mut st.items, id) else {
                 return;
@@ -1061,6 +1372,10 @@ impl Engine {
                 "Only a send in progress can be paused"
             );
             st.stopping.insert(id.to_owned(), Status::Paused);
+            st.confirms.remove(id);
+            if let Some(item) = item_mut(&mut st.items, id) {
+                item.confirm = false;
+            }
             if let Some(endpoint) = st.sends.get(id) {
                 endpoint.close(VarInt::from_u32(CLOSE_STOPPED), b"paused by the sender");
             }
@@ -1127,10 +1442,13 @@ impl Engine {
                     }
                 }
                 (Dir::Out, s) if s.is_running() => {
+                    // A code question still open goes with it.
+                    st.confirms.remove(id);
                     st.stopping.insert(id.to_owned(), Status::Cancelled);
                     match st.sends.get(id) {
                         Some(endpoint) => {
-                            endpoint.close(VarInt::from_u32(CLOSE_STOPPED), b"cancelled by the sender");
+                            endpoint
+                                .close(VarInt::from_u32(CLOSE_STOPPED), b"cancelled by the sender");
                             None
                         }
                         None => Some(Status::Cancelled),
@@ -1178,6 +1496,10 @@ impl Engine {
         Ok(path)
     }
 
+    pub fn is_incoming(&self, id: &str) -> bool {
+        item_ref(&self.st().items, id).is_ok_and(|i| i.dir == Dir::In)
+    }
+
     pub fn item_text(&self, id: &str) -> Result<String> {
         let st = self.st();
         item_ref(&st.items, id)?
@@ -1189,7 +1511,7 @@ impl Engine {
     // ---- settings ---------------------------------------------------------
 
     pub fn set_name(&self, name: &str) {
-        let name: String = name.trim().chars().take(40).collect();
+        let name = clean_label(name, MAX_NAME_CHARS.min(40));
         let device = self.update(|st| {
             st.settings.name = (!name.is_empty()).then_some(name);
             self.me(st)
@@ -1218,7 +1540,23 @@ impl Engine {
         self.save_settings();
     }
 
+    pub fn set_check_updates(&self, on: bool) {
+        self.update(|st| st.settings.check_updates = on);
+        self.save_settings();
+    }
+
+    /// Whether a transfer is under way right now.
+    pub fn busy(&self) -> bool {
+        self.state.lock().unwrap().items.iter().any(|item| {
+            matches!(
+                item.status,
+                Status::Connecting | Status::Asking | Status::Active
+            )
+        })
+    }
+
     pub fn set_save_dir(&self, dir: PathBuf) -> Result<()> {
+        check_save_dir(&dir)?;
         std::fs::create_dir_all(&dir).with_context(|| format!("Cannot use {}", dir.display()))?;
         self.update(|st| st.settings.save_dir = Some(dir.clone()));
         if let Some(receiver) = self.receiver.get() {
@@ -1229,8 +1567,12 @@ impl Engine {
     }
 
     pub fn untrust(&self, id: &str) {
-        self.update(|st| st.settings.trusted.retain(|t| t.id != id));
+        self.update(|st| {
+            st.settings.trusted.retain(|t| t.id != id);
+            st.settings.verified.retain(|v| v != id);
+        });
         self.save_settings();
+        self.sync_trusted();
     }
 
     /// Matches the native window frame to the chosen theme.
@@ -1251,7 +1593,10 @@ impl Engine {
     pub fn pair_info(&self) -> Result<PairInfo> {
         let port = self.st().port;
         ensure!(port != 0, "One Drop is not listening yet");
-        let addresses: Vec<String> = local_ips().iter().map(|ip| format!("{ip}:{port}")).collect();
+        let addresses: Vec<String> = local_ips()
+            .iter()
+            .map(|ip| format!("{ip}:{port}"))
+            .collect();
         let link = format!(
             "onedrop://{}?fp={}",
             addresses.first().map(String::as_str).unwrap_or(""),
@@ -1308,6 +1653,9 @@ impl Engine {
                 if !existing.addrs.contains(&addr) {
                     existing.addrs.insert(0, addr);
                 }
+                if fingerprint.is_some() {
+                    existing.fingerprint = fingerprint;
+                }
                 return;
             }
             st.peers.insert(
@@ -1327,7 +1675,26 @@ impl Engine {
                 },
             );
         });
+        // A fingerprint read off the other screen (the QR link) checks the
+        // device as well as comparing codes does.
+        if fingerprint.is_some() {
+            self.mark_verified(id.clone());
+        }
         Ok(id)
+    }
+
+    /// Remembers that the user checked this device, so sends to it do not
+    /// ask for the code again.
+    fn mark_verified(&self, device_id: String) {
+        self.update(|st| {
+            let v = &mut st.settings.verified;
+            v.retain(|x| *x != device_id);
+            v.push(device_id);
+            if v.len() > MAX_VERIFIED {
+                v.remove(0);
+            }
+        });
+        self.save_settings();
     }
 }
 
@@ -1347,6 +1714,163 @@ fn item_ref<'a>(items: &'a [Item], id: &str) -> Result<&'a Item> {
 fn set_status(item: &mut Item, status: Status) {
     item.status = status;
     item.at = now_ms();
+}
+
+/// Drops what a declined or expired offer carried: its text, and the
+/// details only needed while deciding.
+fn forget_offer_details(item: &mut Item) {
+    item.text = None;
+    item.code = None;
+    item.peer_fingerprint = None;
+}
+
+fn clamp_u32(n: u64) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+/// True unless the file is of a type that is only ever shown when opened:
+/// pictures, sound, video, PDF, plain text and office documents. Anything
+/// else (apps, scripts, installers, disk images, web pages, links and types
+/// One Drop does not know) could run code or point somewhere else, so
+/// opening one a stranger sent should take a deliberate step.
+pub fn runs_code(path: &Path) -> bool {
+    const SHOWN_ONLY: &[&str] = &[
+        // Pictures
+        "jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "avif", "bmp", "tif", "tiff", "dng",
+        "raw", "cr2", "nef", "arw", "psd", // Sound and video
+        "mp3", "m4a", "aac", "wav", "flac", "ogg", "oga", "opus", "aif", "aiff", "mp4", "m4v",
+        "mov", "mkv", "webm", "avi", "wmv", "3gp", // Documents
+        "pdf", "txt", "md", "csv", "tsv", "rtf", "log", "doc", "docx", "xls", "xlsx", "ppt",
+        "pptx", "odt", "ods", "odp", "pages", "numbers", "key", "epub",
+    ];
+    let ext = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    // Plain folders just open in the file manager; a folder with an
+    // extension may be an app or another bundle.
+    if path.is_dir() {
+        return !ext.is_empty();
+    }
+    if !SHOWN_ONLY.contains(&ext.as_str()) {
+        return true;
+    }
+    // A file marked executable, whatever its name.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if path
+            .metadata()
+            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Refuses save folders where new files could change how this computer
+/// behaves: the home folder itself, folders that contain it, the system's
+/// own folders, and hidden or settings folders in the home folder (such as
+/// `.ssh`, `Library` or `AppData`). Cloud drive folders inside `Library`
+/// (iCloud Drive, Dropbox, OneDrive, Google Drive) are fine.
+pub fn check_save_dir(dir: &Path) -> Result<()> {
+    use std::path::Component;
+    const REFUSED: &str = "Choose a folder of its own, such as Downloads. One Drop does not \
+         save into the home folder, system folders or settings folders, so no one can \
+         place files where apps look for their settings.";
+    ensure!(dir.is_absolute(), "{REFUSED}");
+    ensure!(
+        !dir.components()
+            .any(|c| matches!(c, Component::ParentDir | Component::CurDir)),
+        "{REFUSED}"
+    );
+    let real = resolve(dir);
+    if let Some(home) = dirs::home_dir() {
+        let home = resolve(&home);
+        ensure!(!home.starts_with(&real), "{REFUSED}");
+        if let Ok(inside) = real.strip_prefix(&home) {
+            let parts: Vec<String> = inside
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect();
+            let first = parts.first().map(String::as_str).unwrap_or_default();
+            let cloud = parts.len() >= 3
+                && first == "Library"
+                && matches!(parts[1].as_str(), "CloudStorage" | "Mobile Documents");
+            let settings = ["Library", "AppData", "Applications"];
+            ensure!(
+                cloud
+                    || (!first.starts_with('.')
+                        && !settings.iter().any(|s| first.eq_ignore_ascii_case(s))),
+                "{REFUSED}"
+            );
+            // Inside the home folder; where the home folder itself lives
+            // (such as /var/home) does not matter.
+            return Ok(());
+        }
+    }
+    // Removable drives on Linux are mounted under /run/media.
+    if cfg!(target_os = "linux") && real.starts_with("/run/media") {
+        return Ok(());
+    }
+    for system in system_dirs() {
+        ensure!(!real.starts_with(resolve(&system)), "{REFUSED}");
+    }
+    Ok(())
+}
+
+/// The real path: what exists of it resolved (links, `\\?\` prefixes),
+/// the rest appended as given.
+fn resolve(path: &Path) -> PathBuf {
+    let mut real = path.to_path_buf();
+    let mut rest = Vec::new();
+    while !real.exists() {
+        let Some(name) = real.file_name() else { break };
+        rest.push(name.to_owned());
+        real.pop();
+    }
+    let mut real = std::fs::canonicalize(&real).unwrap_or(real);
+    real.extend(rest.iter().rev());
+    real
+}
+
+fn system_dirs() -> Vec<PathBuf> {
+    if cfg!(windows) {
+        [
+            "SystemRoot",
+            "ProgramFiles",
+            "ProgramFiles(x86)",
+            "ProgramData",
+        ]
+        .iter()
+        .filter_map(|v| std::env::var_os(v).map(PathBuf::from))
+        .collect()
+    } else if cfg!(target_os = "macos") {
+        [
+            "/System",
+            "/Library",
+            "/Applications",
+            "/usr",
+            "/bin",
+            "/sbin",
+            "/etc",
+            "/private",
+        ]
+        .iter()
+        .map(PathBuf::from)
+        .collect()
+    } else if cfg!(any(target_os = "android", target_os = "ios")) {
+        Vec::new()
+    } else {
+        [
+            "/usr", "/bin", "/sbin", "/etc", "/boot", "/lib", "/lib64", "/opt", "/var", "/root",
+            "/srv", "/sys", "/proc", "/dev", "/run",
+        ]
+        .iter()
+        .map(PathBuf::from)
+        .collect()
+    }
 }
 
 fn now_ms() -> u64 {
@@ -1410,29 +1934,6 @@ fn preview(text: &str) -> String {
 }
 
 /// Kind, display name and file count for an incoming file offer.
-fn describe_entries(entries: &[OfferEntry]) -> (Kind, String, u32) {
-    let files = entries.iter().filter(|e| e.kind == EntryKind::File).count() as u32;
-    let mut tops: Vec<&str> = entries
-        .iter()
-        .map(|e| e.rel_path.split('/').next().unwrap_or(&e.rel_path))
-        .collect();
-    tops.sort_unstable();
-    tops.dedup();
-    match tops.as_slice() {
-        [top] => {
-            let is_folder = entries
-                .iter()
-                .any(|e| (e.rel_path == *top && e.kind == EntryKind::Dir) || e.rel_path.len() > top.len());
-            if is_folder {
-                (Kind::Folder, (*top).to_owned(), files)
-            } else {
-                (Kind::File, (*top).to_owned(), 1)
-            }
-        }
-        _ => (Kind::Files, format!("{} items", tops.len()), files),
-    }
-}
-
 /// A short, plain explanation of a transfer error.
 fn friendly(err: &str, peer: &str) -> String {
     let lower = err.to_lowercase();
@@ -1463,39 +1964,45 @@ fn friendly(err: &str, peer: &str) -> String {
 mod tests {
     use super::*;
 
-    fn entry(rel_path: &str, kind: EntryKind) -> OfferEntry {
-        OfferEntry {
-            file_id: 0,
-            rel_path: rel_path.into(),
-            kind,
-            size: 1,
-            modified_unix_ms: None,
-            mime: None,
-            chunk_size: 1 << 20,
-        }
-    }
-
-    #[test]
-    fn names_offers_by_what_was_picked() {
-        let file = [entry("report.pdf", EntryKind::File)];
-        assert_eq!(describe_entries(&file), (Kind::File, "report.pdf".into(), 1));
-
-        let folder = [
-            entry("Photos", EntryKind::Dir),
-            entry("Photos/a.jpg", EntryKind::File),
-            entry("Photos/b.jpg", EntryKind::File),
-        ];
-        assert_eq!(describe_entries(&folder), (Kind::Folder, "Photos".into(), 2));
-
-        let many = [entry("a.txt", EntryKind::File), entry("b", EntryKind::Dir)];
-        assert_eq!(describe_entries(&many), (Kind::Files, "2 items".into(), 1));
-    }
-
     #[test]
     fn previews_keep_to_the_first_line() {
         assert_eq!(preview("  hello  "), "hello");
         assert_eq!(preview("line one\nline two"), "line one…");
         assert_eq!(preview(&"x".repeat(200)).chars().count(), 121);
+    }
+
+    #[test]
+    fn knows_which_files_run_code() {
+        assert!(runs_code(Path::new("/x/Invoice.command")));
+        assert!(runs_code(Path::new("/x/setup.EXE")));
+        assert!(runs_code(Path::new("/x/Cool.app")));
+        assert!(runs_code(Path::new("/x/link.webloc")));
+        assert!(runs_code(Path::new("/x/help.chm")));
+        assert!(runs_code(Path::new("/x/disk.iso")));
+        assert!(runs_code(Path::new("/x/page.html")));
+        assert!(runs_code(Path::new("/x/notes")));
+        assert!(!runs_code(Path::new("/x/photo.JPG")));
+        assert!(!runs_code(Path::new("/x/report.pdf")));
+    }
+
+    #[test]
+    fn refuses_risky_save_folders() {
+        let home = dirs::home_dir().unwrap();
+        assert!(check_save_dir(&home).is_err());
+        assert!(check_save_dir(home.parent().unwrap()).is_err());
+        assert!(check_save_dir(&home.join(".ssh")).is_err());
+        assert!(check_save_dir(&home.join(".config/autostart")).is_err());
+        assert!(check_save_dir(&home.join("Library/LaunchAgents")).is_err());
+        assert!(check_save_dir(&home.join("AppData/Roaming")).is_err());
+        assert!(check_save_dir(&home.join("Downloads/../.ssh")).is_err());
+        assert!(check_save_dir(Path::new("relative")).is_err());
+        assert!(check_save_dir(&home.join("Downloads/x/../../.ssh")).is_err());
+        assert!(check_save_dir(&home.join("Library/CloudStorage")).is_err());
+        assert!(check_save_dir(&home.join("Downloads/One Drop")).is_ok());
+        assert!(check_save_dir(&home.join("Desktop")).is_ok());
+        assert!(
+            check_save_dir(&home.join("Library/Mobile Documents/com~apple~CloudDocs/In")).is_ok()
+        );
     }
 
     #[test]

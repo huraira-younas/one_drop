@@ -12,6 +12,7 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 
 const CERT_FILE: &str = "identity.crt.der";
 const KEY_FILE: &str = "identity.key.der";
+const LOCK_FILE: &str = "identity.lock";
 
 pub struct Identity {
     cert: CertificateDer<'static>,
@@ -45,22 +46,58 @@ impl Identity {
     pub fn load_or_create(dir: &Path) -> Result<Self> {
         let cert_path = dir.join(CERT_FILE);
         let key_path = dir.join(KEY_FILE);
+        fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+        // One process at a time: two first starts at once must not each
+        // write half of a pair. Released when `_lock` is dropped.
+        let _lock = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(dir.join(LOCK_FILE))
+            .with_context(|| format!("opening the identity lock in {}", dir.display()))?;
+        _lock.lock().context("locking the device identity")?;
         if cert_path.exists() && key_path.exists() {
             let cert =
                 fs::read(&cert_path).with_context(|| format!("reading {}", cert_path.display()))?;
             let key =
                 fs::read(&key_path).with_context(|| format!("reading {}", key_path.display()))?;
-            return Self::from_parts(CertificateDer::from(cert), key);
+            match Self::from_parts(CertificateDer::from(cert), key) {
+                Ok(identity) => return Ok(identity),
+                // A damaged pair (say, cut short by a power loss) can never
+                // load; starting over with a new identity beats failing
+                // every start.
+                Err(err) => {
+                    tracing::warn!("device identity is damaged, making a new one: {err:#}");
+                    let _ = fs::remove_file(&key_path);
+                    let _ = fs::remove_file(&cert_path);
+                }
+            }
         }
-        fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
         let identity = Self::generate()?;
-        write_private(&key_path, &identity.key_pkcs8)?;
-        fs::write(&cert_path, identity.cert.as_ref())?;
+        // The key goes in last, by rename, so a run that stops halfway leaves
+        // no lone file that would block the next try.
+        let tmp = dir.join(format!("{KEY_FILE}.tmp"));
+        let _ = fs::remove_file(&tmp);
+        write_private(&tmp, &identity.key_pkcs8)?;
+        let mut cert_file = fs::File::create(&cert_path)
+            .with_context(|| format!("writing {}", cert_path.display()))?;
+        cert_file.write_all(identity.cert.as_ref())?;
+        cert_file.sync_all()?;
+        drop(cert_file);
+        fs::rename(&tmp, &key_path).with_context(|| format!("writing {}", key_path.display()))?;
         Ok(identity)
     }
 
     fn from_parts(cert: CertificateDer<'static>, key_pkcs8: Vec<u8>) -> Result<Self> {
         let fingerprint = fingerprint_of(&cert).context("device certificate is not valid X.509")?;
+        let key =
+            rcgen::KeyPair::try_from(key_pkcs8.as_slice()).context("device key is not valid")?;
+        let (_, parsed) = x509_parser::parse_x509_certificate(cert.as_ref())
+            .map_err(|e| anyhow::anyhow!("device certificate is not valid X.509: {e}"))?;
+        anyhow::ensure!(
+            parsed.public_key().subject_public_key.data.as_ref() == key.public_key_raw(),
+            "device key does not match its certificate"
+        );
         Ok(Self {
             cert,
             key_pkcs8,
@@ -117,6 +154,48 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_half_written_identity_is_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(KEY_FILE), b"left over").unwrap();
+        let a = Identity::load_or_create(dir.path()).unwrap();
+        let b = Identity::load_or_create(dir.path()).unwrap();
+        assert_eq!(a.fingerprint(), b.fingerprint());
+    }
+
+    #[test]
+    fn starts_at_once_agree_on_one_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_path_buf();
+        let fps: Vec<_> = (0..8)
+            .map(|_| {
+                let p = path.clone();
+                std::thread::spawn(move || Identity::load_or_create(&p).unwrap().fingerprint())
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|t| t.join().unwrap())
+            .collect();
+        assert!(fps.iter().all(|f| *f == fps[0]));
+        assert_eq!(
+            Identity::load_or_create(&path).unwrap().fingerprint(),
+            fps[0]
+        );
+    }
+
+    #[test]
+    fn a_damaged_identity_is_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = Identity::load_or_create(dir.path()).unwrap();
+        let cert = dir.path().join(CERT_FILE);
+        let bytes = fs::read(&cert).unwrap();
+        fs::write(&cert, &bytes[..bytes.len() / 2]).unwrap();
+        let b = Identity::load_or_create(dir.path()).unwrap();
+        assert_ne!(a.fingerprint(), b.fingerprint());
+        let c = Identity::load_or_create(dir.path()).unwrap();
+        assert_eq!(b.fingerprint(), c.fingerprint());
+    }
 
     #[test]
     fn identity_survives_reload() {

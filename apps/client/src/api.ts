@@ -3,7 +3,7 @@
 // (`npm run web`) a small simulated engine stands in, so the UI can be
 // designed and checked without the app.
 
-import type { Appearance, PairInfo, Snapshot, Visibility } from './types';
+import type { Appearance, PairInfo, Snapshot, UpdateInfo, UpdateProgress, Visibility } from './types';
 import { createMock } from './mock';
 
 export const inTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
@@ -23,6 +23,23 @@ export function onState(cb: (s: Snapshot) => void): () => void {
   let cancelled = false;
   import('@tauri-apps/api/event').then(({ listen }) =>
     listen<Snapshot>('state', (e) => cb(e.payload)).then((un) => {
+      if (cancelled) un();
+      else stop = un;
+    }),
+  );
+  return () => {
+    cancelled = true;
+    stop?.();
+  };
+}
+
+/** Download progress while an update installs. */
+export function onUpdateProgress(cb: (p: UpdateProgress) => void): () => void {
+  if (mock) return mock.onProgress(cb);
+  let stop: (() => void) | null = null;
+  let cancelled = false;
+  import('@tauri-apps/api/event').then(({ listen }) =>
+    listen<UpdateProgress>('update-progress', (e) => cb(e.payload)).then((un) => {
       if (cancelled) un();
       else stop = un;
     }),
@@ -67,18 +84,28 @@ export const api = {
   sendText: (peerId: string, text: string) => call<string>('send_text', { peerId, text }),
   respond: (id: string, accept: boolean, trust: boolean) =>
     call<void>('respond_offer', { id, accept, trust }),
+  /** Before sending: `ok` when the other screen shows the same code. */
+  confirmCode: (id: string, ok: boolean) => call<void>('confirm_code', { id, ok }),
   pause: (id: string) => call<void>('pause_transfer', { id }),
   resume: (id: string) => call<void>('resume_transfer', { id }),
   cancel: (id: string) => call<void>('cancel_transfer', { id }),
   remove: (id: string) => call<void>('remove_item', { id }),
   clearHistory: () => call<void>('clear_history'),
-  open: (id: string) => call<void>('open_item', { id }),
+  /** False when the file could run code and was shown in its folder instead. */
+  open: (id: string) => call<boolean>('open_item', { id }),
   reveal: (id: string) => call<void>('reveal_item', { id }),
   copyText: (id: string) => call<void>('copy_text', { id }),
   setName: (name: string) => call<void>('set_name', { name }),
   setAppearance: (appearance: Appearance) => call<void>('set_appearance', { appearance }),
   setVisibility: (visibility: Visibility) => call<void>('set_visibility', { visibility }),
   setAutoAccept: (on: boolean) => call<void>('set_auto_accept', { on }),
+  setCheckUpdates: (on: boolean) => call<void>('set_check_updates', { on }),
+  /** Null when this is the newest version. Desktop only. */
+  checkUpdate: () => call<UpdateInfo | null>('check_update'),
+  /** Downloads and installs the update found by the last check, then restarts. */
+  installUpdate: () => call<void>('install_update'),
+  /** Opens the newest release on GitHub in the browser. */
+  openReleaseNotes: () => call<void>('open_release_notes'),
   chooseSaveDir: () => call<boolean>('choose_save_dir'),
   untrust: (id: string) => call<void>('untrust', { id }),
   pairInfo: () => call<PairInfo>('pair_info'),

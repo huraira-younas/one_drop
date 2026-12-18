@@ -103,6 +103,8 @@ pub enum RangeError {
     OutOfBounds { start: u64, end: u64, len: u64 },
     #[error("stored bitmap does not match a file of {len} chunks")]
     BadBytes { len: u64 },
+    #[error("chunk ranges overlap or are out of order")]
+    Unordered,
 }
 
 /// Which chunks of a file are complete. Used by the receiver's resume
@@ -210,10 +212,13 @@ impl ChunkBitmap {
         out
     }
 
-    /// Builds a bitmap of `len` chunks with `ranges` complete. Ranges may
-    /// overlap; each must be non-empty and inside `0..len`.
+    /// Builds a bitmap of `len` chunks with `ranges` complete. Each range
+    /// must be non-empty and inside `0..len`, and they must be sorted without
+    /// overlap (as [`Self::to_ranges`] makes them), so the work is bounded by
+    /// `len` whatever a peer sends.
     pub fn from_ranges(len: u64, ranges: &[ChunkRange]) -> Result<Self, RangeError> {
         let mut map = Self::new(len);
+        let mut prev_end = 0;
         for r in ranges {
             if r.is_empty() || r.end > len {
                 return Err(RangeError::OutOfBounds {
@@ -222,6 +227,10 @@ impl ChunkBitmap {
                     len,
                 });
             }
+            if r.start < prev_end {
+                return Err(RangeError::Unordered);
+            }
+            prev_end = r.end;
             for i in r.start..r.end {
                 map.set(i);
             }
@@ -391,11 +400,27 @@ mod tests {
         assert!(ChunkBitmap::from_ranges(10, &[ChunkRange { start: 5, end: 11 }]).is_err());
         assert!(ChunkBitmap::from_ranges(10, &[ChunkRange { start: 5, end: 5 }]).is_err());
         assert!(ChunkBitmap::from_ranges(10, &[ChunkRange { start: 6, end: 5 }]).is_err());
-        // Overlapping ranges are fine.
+        let overlap = [
+            ChunkRange { start: 0, end: 5 },
+            ChunkRange { start: 4, end: 6 },
+        ];
+        assert_eq!(
+            ChunkBitmap::from_ranges(10, &overlap),
+            Err(RangeError::Unordered)
+        );
+        let backwards = [
+            ChunkRange { start: 6, end: 8 },
+            ChunkRange { start: 0, end: 2 },
+        ];
+        assert_eq!(
+            ChunkBitmap::from_ranges(10, &backwards),
+            Err(RangeError::Unordered)
+        );
+        // Ranges that touch are fine.
         let m = ChunkBitmap::from_ranges(
             10,
             &[
-                ChunkRange { start: 0, end: 6 },
+                ChunkRange { start: 0, end: 4 },
                 ChunkRange { start: 4, end: 8 },
             ],
         )

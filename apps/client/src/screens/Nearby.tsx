@@ -213,6 +213,12 @@ export function Nearby({ ctx }: { ctx: Ctx }) {
                 </div>
                 <span className={'trust' + (sel.trusted ? ' yes' : '')}>{sel.trusted ? 'Trusted' : 'New'}</span>
               </div>
+              {sel.nameClash && (
+                <div className="clash" role="alert">
+                  Not the {sel.name} you trust: a new device with the same name. You will see a code to check before
+                  anything is sent.
+                </div>
+              )}
               <button className="dropzone" onClick={() => pickFiles(false)}>
                 <strong>{phone ? 'Choose files to send' : 'Drop files or folders here'}</strong>
                 <span className="small muted">{phone ? 'Any type, any size' : 'or click to choose · any type, any size'}</span>

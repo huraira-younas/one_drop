@@ -56,6 +56,7 @@ async fn rig() -> Rig {
         ReceiverConfig {
             save_dir: save_dir.clone(),
             device: local_device_info(&receiver_id, Some("Receiver"), DeviceKind::Cli),
+            fingerprint: receiver_id.fingerprint(),
         },
         tx,
     );
@@ -276,6 +277,7 @@ async fn custom_receiver(
         ReceiverConfig {
             save_dir,
             device: local_device_info(&id, Some("Receiver"), DeviceKind::Cli),
+            fingerprint: id.fingerprint(),
         },
         tx,
     ));
@@ -366,7 +368,9 @@ async fn the_receiver_can_stop_a_transfer_and_it_resumes_later() {
             .await
         }
     };
-    let err = attempt(Payload::Paths(vec![src.clone()])).await.unwrap_err();
+    let err = attempt(Payload::Paths(vec![src.clone()]))
+        .await
+        .unwrap_err();
     assert!(
         format!("{err:#}").contains("cancelled"),
         "expected a cancel, got {err:#}"
@@ -426,4 +430,290 @@ fn receiver_info_placeholder(fp: &Fingerprint) -> DeviceInfo {
         os: onedrop_core::current_os(),
         app_version: onedrop_core::APP_VERSION.to_owned(),
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn folders_never_merge_into_existing_ones() {
+    let rig = rig().await;
+    let a = rig.write_src("album/a.txt", b"new");
+    let inbox = &rig.save_dir;
+    fs::create_dir_all(inbox.join("album")).unwrap();
+    fs::write(inbox.join("album/old.txt"), b"old").unwrap();
+
+    rig.send(
+        Payload::Paths(vec![rig.src_dir.join("album")]),
+        &small_chunks(),
+    )
+    .await
+    .unwrap();
+    assert_same(&a, &inbox.join("album (1)/a.txt"));
+    assert!(
+        !inbox.join("album/a.txt").exists(),
+        "merged into an existing folder"
+    );
+    assert_eq!(fs::read(inbox.join("album/old.txt")).unwrap(), b"old");
+
+    rig.send(
+        Payload::Paths(vec![rig.src_dir.join("album")]),
+        &small_chunks(),
+    )
+    .await
+    .unwrap();
+    assert_same(&a, &inbox.join("album (2)/a.txt"));
+    assert_eq!(rig.partial_files_left(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_interrupted_folder_resumes_into_its_own_folder() {
+    let rig = rig().await;
+    let small = rig.write_src("trip/note.txt", b"first");
+    let big = rig.write_src("trip/video.bin", &noise(8 << 20, 7));
+    let folder = rig.src_dir.join("trip");
+
+    let interrupted = SendOptions {
+        abort_after_chunks: Some(40),
+        streams: 1,
+        ..small_chunks()
+    };
+    rig.send(Payload::Paths(vec![folder.clone()]), &interrupted)
+        .await
+        .unwrap_err();
+    assert!(rig.save_dir.join("trip").is_dir());
+
+    let outcome = rig
+        .send(Payload::Paths(vec![folder]), &small_chunks())
+        .await
+        .unwrap();
+    assert!(outcome.resumed_bytes > 0, "nothing was resumed");
+    assert_same(&small, &rig.save_dir.join("trip/note.txt"));
+    assert_same(&big, &rig.save_dir.join("trip/video.bin"));
+    assert!(
+        !rig.save_dir.join("trip (1)").exists(),
+        "resume made a second folder"
+    );
+    assert!(
+        !rig.save_dir.join(PARTIAL_DIR).exists(),
+        "notes or partial files were left behind"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn both_sides_get_the_same_code_and_each_connection_a_new_one() {
+    let mut rig = rig().await;
+    let mut codes = Vec::new();
+    for _ in 0..2 {
+        let endpoint = client_endpoint().unwrap();
+        let (tx, mut rx) = events::channel();
+        send(
+            &rig.sender,
+            &rig.sender_info,
+            &endpoint,
+            rig.addr,
+            Some(rig.receiver_fp),
+            Payload::Text("hi".into()),
+            &SendOptions::default(),
+            &tx,
+        )
+        .await
+        .unwrap();
+        let mut sender_code = None;
+        while let Ok(event) = rx.try_recv() {
+            if let Event::Connected { code, .. } = event {
+                sender_code = Some(code);
+            }
+        }
+        let receiver_code = loop {
+            let event = tokio::time::timeout(Duration::from_secs(5), rig.receiver_events.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            if let Event::Connected { code, .. } = event {
+                break code;
+            }
+        };
+        assert_eq!(sender_code, Some(receiver_code));
+        codes.push(receiver_code);
+    }
+    assert_ne!(
+        codes[0], codes[1],
+        "the code must change with every connection"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_folder_made_again_with_the_same_name_is_not_filled() {
+    let rig = rig().await;
+    rig.write_src("proj/a.txt", b"a");
+    rig.write_src("proj/big.bin", &noise(4 << 20, 3));
+    let folder = rig.src_dir.join("proj");
+    let interrupted = SendOptions {
+        abort_after_chunks: Some(20),
+        streams: 1,
+        ..small_chunks()
+    };
+    rig.send(Payload::Paths(vec![folder.clone()]), &interrupted)
+        .await
+        .unwrap_err();
+    // The user removes the half-done folder and makes their own `proj`.
+    fs::remove_dir_all(rig.save_dir.join("proj")).unwrap();
+    fs::create_dir(rig.save_dir.join("proj")).unwrap();
+    fs::write(rig.save_dir.join("proj/mine.txt"), b"mine").unwrap();
+
+    rig.send(Payload::Paths(vec![folder]), &small_chunks())
+        .await
+        .unwrap();
+    let mine: Vec<_> = fs::read_dir(rig.save_dir.join("proj"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name())
+        .collect();
+    assert_eq!(
+        mine,
+        ["mine.txt"],
+        "the sender added files to the user's folder"
+    );
+    assert!(rig.save_dir.join("proj (1)/big.bin").is_file());
+}
+
+/// Sends text with `confirm` on and answers the code question with `ok`.
+async fn send_confirmed(rig: &Rig, ok: bool) -> anyhow::Result<()> {
+    let endpoint = client_endpoint().unwrap();
+    let (tx, mut rx) = events::channel();
+    let opts = SendOptions {
+        confirm: true,
+        ..SendOptions::default()
+    };
+    let attempt = send(
+        &rig.sender,
+        &rig.sender_info,
+        &endpoint,
+        rig.addr,
+        Some(rig.receiver_fp),
+        Payload::Text("secret".into()),
+        &opts,
+        &tx,
+    );
+    tokio::pin!(attempt);
+    let mut asked = false;
+    loop {
+        tokio::select! {
+            r = &mut attempt => {
+                assert!(asked, "the code was never shown");
+                return r.map(|_| ());
+            }
+            Some(event) = rx.recv() => {
+                if let Event::ConfirmCode { respond, .. } = event {
+                    asked = true;
+                    let _ = respond.send(ok);
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn nothing_leaves_before_the_code_is_confirmed() {
+    let mut rig = rig().await;
+    send_confirmed(&rig, false).await.unwrap_err();
+    // The receiver saw the connection but never an offer or the text.
+    let mut events = Vec::new();
+    while let Ok(Some(event)) =
+        tokio::time::timeout(Duration::from_millis(500), rig.receiver_events.recv()).await
+    {
+        events.push(event);
+    }
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::Disconnected { .. }))
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, Event::TextReceived { .. })),
+        "text arrived without a confirmed code"
+    );
+
+    send_confirmed(&rig, true).await.unwrap();
+    let got = loop {
+        match tokio::time::timeout(Duration::from_secs(5), rig.receiver_events.recv())
+            .await
+            .unwrap()
+            .unwrap()
+        {
+            Event::TextReceived { text, .. } => break text,
+            _ => continue,
+        }
+    };
+    assert_eq!(got, "secret");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_offer_is_withdrawn_when_the_sender_leaves() {
+    let dir = tempfile::tempdir().unwrap();
+    let receiver_id = Identity::generate().unwrap();
+    let endpoint = server_endpoint(&receiver_id, 0).unwrap();
+    let port = endpoint.local_addr().unwrap().port();
+    let (tx, mut rx) = events::channel();
+    let receiver = Receiver::new(
+        endpoint,
+        ReceiverConfig {
+            save_dir: dir.path().to_path_buf(),
+            device: local_device_info(&receiver_id, Some("Receiver"), DeviceKind::Cli),
+            fingerprint: receiver_id.fingerprint(),
+        },
+        tx,
+    );
+    tokio::spawn(async move { receiver.run().await });
+
+    let sender = Identity::generate().unwrap();
+    let info = local_device_info(&sender, Some("Sender"), DeviceKind::Cli);
+    let client = client_endpoint().unwrap();
+    let sending = {
+        let client = client.clone();
+        let fp = receiver_id.fingerprint();
+        tokio::spawn(async move {
+            let (etx, _erx) = events::channel();
+            send(
+                &sender,
+                &info,
+                &client,
+                SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
+                Some(fp),
+                Payload::Text("hello".into()),
+                &SendOptions::default(),
+                &etx,
+            )
+            .await
+        })
+    };
+    // Hold the question open, then let the sender give up.
+    let question;
+    let transfer_id = loop {
+        match tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .unwrap()
+            .unwrap()
+        {
+            Event::IncomingOffer { offer, respond, .. } => {
+                question = Some(respond);
+                break offer.transfer_id;
+            }
+            _ => continue,
+        }
+    };
+    sending.abort();
+    client.close(0u32.into(), b"bye");
+    let withdrawn = loop {
+        match tokio::time::timeout(Duration::from_secs(10), rx.recv())
+            .await
+            .unwrap()
+            .unwrap()
+        {
+            Event::OfferWithdrawn { transfer_id } => break transfer_id,
+            _ => continue,
+        }
+    };
+    assert_eq!(withdrawn, transfer_id);
+    drop(question);
 }

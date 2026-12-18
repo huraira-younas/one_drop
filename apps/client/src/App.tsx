@@ -7,8 +7,9 @@ import { Nearby } from './screens/Nearby';
 import { Transfers } from './screens/Transfers';
 import { History } from './screens/History';
 import { Settings } from './screens/Settings';
-import { OfferDialog, PairDialog, TextDialog } from './dialogs';
-import { isLive, type Item, type Peer, type Snapshot } from './types';
+import { ConfirmDialog, OfferDialog, PairDialog, PairingDialog, TextDialog } from './dialogs';
+import { UpdateBanner, useUpdates, type Updates } from './updates';
+import { isLive, type Item, type Pairing, type Peer, type Snapshot } from './types';
 
 export type Tab = 'nearby' | 'transfers' | 'history' | 'settings';
 export type Sheet = null | 'text' | 'pair';
@@ -24,6 +25,7 @@ export interface Ctx {
   /** Runs an engine call; shows its error, or `ok` when given. */
   run: <T>(p: Promise<T>, ok?: string) => Promise<T | undefined>;
   flash: (msg: string) => void;
+  updates: Updates;
 }
 
 const TABS: { id: Tab; label: string }[] = [
@@ -244,6 +246,39 @@ export function App() {
   if (found) lastReview.current = found;
   const reviewing = reviewId ? (found ?? lastReview.current) : null;
 
+  // Sending to a device for the first time: compare the code first.
+  const [confirmId, setConfirmId] = useState<string | null>(null);
+  const asking = useMemo(() => (snap?.items ?? []).filter((i) => i.dir === 'out' && i.confirm), [snap]);
+  useEffect(() => {
+    if (!confirmId && asking[0]) setConfirmId(asking[0].id);
+  }, [asking, confirmId]);
+  const confirmFound = (snap?.items ?? []).find((i) => i.id === confirmId) ?? null;
+  const lastConfirm = useRef<Item | null>(null);
+  if (confirmFound) lastConfirm.current = confirmFound;
+  const confirming = confirmId ? (confirmFound ?? lastConfirm.current) : null;
+
+  // Someone sending here for the first time compares codes: show ours.
+  const pairKey = (p: Pairing) => `${p.peerId}:${p.code}`;
+  const [pairingKey, setPairingKey] = useState<string | null>(null);
+  const seenPairing = useRef(new Set<string>());
+  const pairings = useMemo(() => snap?.pairing ?? [], [snap]);
+  useEffect(() => {
+    if (pairingKey) return;
+    const next = pairings.find((p) => !seenPairing.current.has(pairKey(p)));
+    if (next) setPairingKey(pairKey(next));
+  }, [pairings, pairingKey]);
+  const pairingFound = pairings.find((p) => pairKey(p) === pairingKey) ?? null;
+  const lastPairing = useRef<Pairing | null>(null);
+  if (pairingFound) lastPairing.current = pairingFound;
+  const pairingShown = pairingKey ? (pairingFound ?? lastPairing.current) : null;
+
+  const updates = useUpdates(snap, run);
+  const updateBanner = usePresence(
+    useMemo(() => (updates.bannerShown ? ['update'] : []), [updates.bannerShown]),
+    (k) => k,
+    320,
+  );
+
   // The local network warning folds away once access is allowed.
   const blockedNow = snap?.network.localNetworkBlocked ?? false;
   const netBanner = usePresence(useMemo(() => (blockedNow ? ['net'] : []), [blockedNow]), (k) => k, 320);
@@ -288,6 +323,7 @@ export function App() {
     review: (item) => setReviewId(item.id),
     run,
     flash,
+    updates,
   };
 
   const liveCount = snap.items.filter(isLive).length;
@@ -330,6 +366,13 @@ export function App() {
 
       <div className="scroll" ref={scrollRef}>
         <main className={'main page' + (tab !== shown ? ' leaving' : '')} key={shown}>
+          {updateBanner.map(({ key, leaving }) => (
+            <div key={key} className={'collapse' + (leaving ? ' leaving' : '')}>
+              <div>
+                <UpdateBanner u={updates} />
+              </div>
+            </div>
+          ))}
           {netBanner.map(({ key, leaving }) => (
             <div key={key} className={'collapse' + (leaving ? ' leaving' : '')}>
               <div>
@@ -368,7 +411,23 @@ export function App() {
         ))}
       </nav>
 
-      {reviewing && <OfferDialog ctx={ctx} item={reviewing} close={() => setReviewId(null)} />}
+      {/* One dialog at a time: the code check the user just started, then
+          an offer, then a device comparing codes. The others wait. */}
+      {reviewing && !confirming && <OfferDialog ctx={ctx} item={reviewing} close={() => setReviewId(null)} />}
+      {confirming && (
+        <ConfirmDialog key={confirming.id} ctx={ctx} item={confirming} close={() => setConfirmId(null)} />
+      )}
+      {pairingShown && !confirming && !reviewing && !sheet && (
+        <PairingDialog
+          key={pairingKey}
+          pairing={pairingShown}
+          gone={!pairingFound}
+          close={() => {
+            if (pairingKey) seenPairing.current.add(pairingKey);
+            setPairingKey(null);
+          }}
+        />
+      )}
       {sheet === 'text' && sel && <TextDialog ctx={ctx} peer={sel} close={() => setSheet(null)} />}
       {sheet === 'pair' && <PairDialog ctx={ctx} close={() => setSheet(null)} />}
       {toast && (

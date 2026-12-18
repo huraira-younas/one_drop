@@ -101,7 +101,16 @@ jobs:
           SECRET_APPLE_ID: ${{ matrix.name == 'macOS' && secrets.APPLE_ID || '' }}
           SECRET_APPLE_PASSWORD: ${{ matrix.name == 'macOS' && secrets.APPLE_PASSWORD || '' }}
           SECRET_APPLE_TEAM_ID: ${{ matrix.name == 'macOS' && secrets.APPLE_TEAM_ID || '' }}
+          SECRET_TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          SECRET_TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
+          # In-app updates: sign the update packages when the key is set.
+          if [ -n "$SECRET_TAURI_SIGNING_PRIVATE_KEY" ]; then
+            export TAURI_SIGNING_PRIVATE_KEY="$SECRET_TAURI_SIGNING_PRIVATE_KEY"
+            export TAURI_SIGNING_PRIVATE_KEY_PASSWORD="$SECRET_TAURI_SIGNING_PRIVATE_KEY_PASSWORD"
+          else
+            echo "::warning title=Updates::TAURI_SIGNING_PRIVATE_KEY is not set, so this release has no signed updates and installed apps will not see it."
+          fi
           if [ "$RUNNER_OS" = macOS ]; then
             if [ -n "$SECRET_APPLE_CERTIFICATE" ]; then
               # Pass on only the secrets that are set; Tauri treats an empty one as present.
@@ -240,11 +249,21 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
       - uses: actions/download-artifact@v8
         with:
           pattern: dist-*
           merge-multiple: true
           path: dist
+
+      - name: Describe the update for installed apps
+        env:
+          TAG: ${{ github.ref_name }}
+          GH_REPO: ${{ github.repository }}
+        run: node scripts/latest-json.mjs dist "$TAG" "$GH_REPO"
 
       - name: Publish the release
         env:

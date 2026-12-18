@@ -9,15 +9,13 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use onedrop_core::discovery::{self, kind_str, os_str};
-use onedrop_core::events::{self, Event, EventRx};
+use onedrop_core::events::{self, Event, EventRx, OfferContent, OfferSummary};
 use onedrop_core::net::{client_endpoint, server_endpoint};
 use onedrop_core::receive::{Receiver, ReceiverConfig};
 use onedrop_core::send::{Payload, SendOptions, send};
 use onedrop_core::{Direction, Identity, local_device_info};
-use onedrop_proto::sas::{format_code, verification_code};
-use onedrop_proto::{
-    DEFAULT_PORT, DeviceInfo, DeviceKind, EntryKind, Fingerprint, Offer, OfferPayload,
-};
+use onedrop_proto::sas::format_code;
+use onedrop_proto::{DEFAULT_PORT, DeviceInfo, DeviceKind, Fingerprint};
 
 #[derive(Parser)]
 #[command(
@@ -79,6 +77,10 @@ enum Command {
         /// Seconds to look for devices.
         #[arg(long, default_value_t = 3)]
         wait: u64,
+        /// Send without asking to compare the verification code first.
+        /// Not needed with --fp.
+        #[arg(long, short)]
+        yes: bool,
         /// Parallel data streams.
         #[arg(long, default_value_t = 4)]
         streams: usize,
@@ -128,6 +130,7 @@ async fn main() -> Result<()> {
             to,
             fp,
             wait,
+            yes,
             streams,
             abort_after_chunks,
         } => {
@@ -135,9 +138,12 @@ async fn main() -> Result<()> {
                 Some(text) => Payload::Text(text),
                 None => Payload::Paths(paths),
             };
+            // A fingerprint the user typed was checked another way; one
+            // found on the network was not.
             let opts = SendOptions {
                 streams,
                 abort_after_chunks,
+                confirm: !yes && fp.is_none(),
                 ..SendOptions::default()
             };
             send_cmd(identity, me, payload, to, fp, wait, opts).await
@@ -213,12 +219,12 @@ async fn receive(
         ReceiverConfig {
             save_dir,
             device: me,
+            fingerprint: identity.fingerprint(),
         },
         tx,
     );
-    let my_fp = identity.fingerprint();
     tokio::spawn(async move { receiver.run().await });
-    let ui = tokio::spawn(receive_ui(rx, my_fp, yes));
+    let ui = tokio::spawn(receive_ui(rx, yes));
 
     tokio::signal::ctrl_c().await?;
     eprintln!("\nStopping.");
@@ -227,22 +233,20 @@ async fn receive(
     Ok(())
 }
 
-async fn receive_ui(mut rx: EventRx, my_fp: Fingerprint, yes: bool) {
+async fn receive_ui(mut rx: EventRx, yes: bool) {
     let mut progress = ProgressLine::default();
     while let Some(event) = rx.recv().await {
         match event {
             Event::IncomingOffer {
                 peer,
-                fingerprint,
                 offer,
+                code,
                 respond,
+                ..
             } => {
                 progress.clear();
                 describe_offer(&peer, &offer);
-                println!(
-                    "  verification code: {}",
-                    format_code(verification_code(&my_fp, &fingerprint))
-                );
+                println!("  verification code: {}", format_code(code));
                 let accepted = if yes {
                     println!("  accepted (--yes)");
                     true
@@ -283,37 +287,56 @@ async fn receive_ui(mut rx: EventRx, my_fp: Fingerprint, yes: bool) {
                     ),
                 }
             }
-            Event::Connected { .. } => {}
+            Event::Connected {
+                peer,
+                direction: Direction::Receive,
+                code,
+                ..
+            } => {
+                progress.clear();
+                println!(
+                    "{} ({}) connected, verification code {}",
+                    peer.name,
+                    os_str(peer.os),
+                    format_code(code)
+                );
+            }
+            Event::OfferWithdrawn { .. } => {
+                progress.clear();
+                println!("  The sender stopped before you answered.");
+            }
+            _ => {}
         }
     }
 }
 
-fn describe_offer(peer: &DeviceInfo, offer: &Offer) {
+fn describe_offer(peer: &DeviceInfo, offer: &OfferSummary) {
     let from = format!("{} ({})", peer.name, os_str(peer.os));
-    match &offer.payload {
-        OfferPayload::Text { text } => {
+    match &offer.content {
+        OfferContent::Text(text) => {
             let preview: String = text.chars().take(80).collect();
             println!("{from} wants to send text: {preview:?}");
         }
-        OfferPayload::Files {
-            entries,
+        OfferContent::Files {
+            files,
             total_bytes,
+            sample,
+            entries,
+            ..
         } => {
-            let files = entries.iter().filter(|e| e.kind == EntryKind::File).count();
             println!(
                 "{from} wants to send {files} file(s), {}:",
                 human_bytes(*total_bytes)
             );
-            for entry in entries.iter().take(10) {
-                match entry.kind {
-                    EntryKind::Dir => println!("    {}/", entry.rel_path),
-                    EntryKind::File => {
-                        println!("    {}  ({})", entry.rel_path, human_bytes(entry.size))
-                    }
+            for (path, size, dir) in sample {
+                if *dir {
+                    println!("    {path}/");
+                } else {
+                    println!("    {path}  ({})", human_bytes(*size));
                 }
             }
-            if entries.len() > 10 {
-                println!("    ... and {} more", entries.len() - 10);
+            if *entries > sample.len() {
+                println!("    ... and {} more", entries - sample.len());
             }
         }
     }
@@ -350,13 +373,10 @@ async fn send_cmd(
         .transpose()
         .context("bad --fp")?;
     let (addr, expected_fp) = resolve_target(&me, to.as_deref(), expected_fp, wait).await?;
-    if expected_fp.is_none() {
-        eprintln!("warning: no fingerprint given; compare the verification code on both screens");
-    }
 
     let endpoint = client_endpoint()?;
     let (tx, rx) = events::channel();
-    let ui = tokio::spawn(send_ui(rx, identity.fingerprint()));
+    let ui = tokio::spawn(send_ui(rx, opts.confirm));
     let started = Instant::now();
     let result = send(
         &identity,
@@ -393,22 +413,33 @@ async fn send_cmd(
     Ok(())
 }
 
-async fn send_ui(mut rx: EventRx, my_fp: Fingerprint) {
+/// `confirm`: the user is asked to compare codes before anything is sent.
+async fn send_ui(mut rx: EventRx, confirm: bool) {
     let mut progress = ProgressLine::default();
     while let Some(event) = rx.recv().await {
         match event {
             Event::Connected {
                 peer,
-                fingerprint,
                 direction: Direction::Send,
+                code,
+                ..
             } => {
                 println!(
                     "Connected to {} ({}), verification code {}",
                     peer.name,
                     os_str(peer.os),
-                    format_code(verification_code(&my_fp, &fingerprint))
+                    format_code(code)
                 );
-                println!("Waiting for {} to accept...", peer.name);
+                if !confirm {
+                    println!("Waiting for {} to accept...", peer.name);
+                }
+            }
+            Event::ConfirmCode { peer, respond, .. } => {
+                let ok = ask(&format!("Does {} show the same code? [y/N] ", peer.name)).await;
+                let _ = respond.send(ok);
+                if ok {
+                    println!("Waiting for {} to accept...", peer.name);
+                }
             }
             Event::TransferStarted {
                 total_bytes,

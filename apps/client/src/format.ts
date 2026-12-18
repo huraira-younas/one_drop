@@ -93,6 +93,7 @@ export function statusLine(item: Item): string {
     case 'connecting':
       return `Reaching ${peer}…`;
     case 'asking':
+      if (item.confirm) return `Check that ${peer} shows ${item.code}`;
       return item.code ? `Waiting for ${peer} to accept · code ${item.code}` : `Waiting for ${peer} to accept`;
     case 'waiting':
       return 'Waiting for you to accept';

@@ -71,7 +71,10 @@ mod tests {
     fn private_subnets_count() {
         assert!(on_private_network(&[(ip("192.168.1.8"), 24)]));
         assert!(on_private_network(&[(ip("10.20.30.40"), 16)]));
-        assert!(on_private_network(&[(ip("8.8.8.8"), 24), (ip("172.16.4.9"), 20)]));
+        assert!(on_private_network(&[
+            (ip("8.8.8.8"), 24),
+            (ip("172.16.4.9"), 20)
+        ]));
     }
 
     #[test]

@@ -11,3 +11,4 @@ serde.workspace = true
 postcard.workspace = true
 blake3.workspace = true
 thiserror.workspace = true
+unicode-normalization = "0.1.26"

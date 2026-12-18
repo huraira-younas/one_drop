@@ -41,6 +41,8 @@ export interface SettingsView {
   autoAccept: boolean;
   saveDir: string;
   trusted: TrustedDevice[];
+  /** Desktop only: look for a new version now and then. */
+  checkUpdates: boolean;
 }
 
 export interface Peer {
@@ -51,6 +53,15 @@ export interface Peer {
   addrs: string[];
   trusted: boolean;
   manual: boolean;
+  /** Not trusted, yet named like a trusted device. */
+  nameClash: boolean;
+}
+
+/** A device connecting to this one; its user may be comparing the code. */
+export interface Pairing {
+  peerId: string;
+  peerName: string;
+  code: string;
 }
 
 export interface Item {
@@ -70,6 +81,14 @@ export interface Item {
   error: string | null;
   code: string | null;
   at: number;
+  /** Incoming, while deciding: the start of the sender's fingerprint. */
+  peerFingerprint: string | null;
+  /** Incoming: the sender is a trusted device. */
+  peerTrusted: boolean;
+  /** Incoming: a device that is not trusted but uses a trusted one's name. */
+  nameClash: boolean;
+  /** Outgoing: waiting for this user to check the code on the other screen. */
+  confirm: boolean;
 }
 
 export interface NetworkView {
@@ -86,6 +105,18 @@ export interface Snapshot {
   peers: Peer[];
   items: Item[];
   network: NetworkView;
+  pairing: Pairing[];
+}
+
+/** A newer desktop version on GitHub. */
+export interface UpdateInfo {
+  version: string;
+  current: string;
+}
+
+export interface UpdateProgress {
+  done: number;
+  total: number | null;
 }
 
 export interface PairInfo {

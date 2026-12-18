@@ -30,12 +30,13 @@ Text, links, files and whole folders go straight from one device to another over
 - **Finds devices on its own.** Open the app and nearby devices appear on the radar. No pairing codes to type and no setup. You can also connect by IP address.
 - **Any file, any size.** Send one file, many files or a whole folder with its structure. Files are streamed, so even very large ones keep memory use low.
 - **Text and links too.** Send a note or a link, and copy it on the other side with one tap.
-- **Private.** Every transfer is encrypted with TLS 1.3 over QUIC, and each device is identified by its certificate fingerprint. Both screens show the same 6‑digit code, so you know you reached the right device.
+- **Private.** Every transfer is encrypted with TLS 1.3 over QUIC, and each device is identified by its certificate fingerprint. The first time you send to a device, you check that both screens show the same 6‑digit code before anything leaves, so you know you reached the right device.
 - **You stay in control.** Nothing is saved until the receiver taps Accept. Mark a device as trusted to accept from it automatically.
 - **Verified and resumable.** Every chunk is checked with a BLAKE3 hash. If the connection drops, the transfer picks up where it stopped.
 - **Works offline.** Everything stays on your local network. No internet connection is needed.
 - **Clear progress.** Live speed and time left, pause, resume and cancel, plus a history of everything you sent and received.
 - **Light and dark.** Follows your system theme, with layouts made for desktop and phone.
+- **Updates itself.** On desktop the app tells you when a new version is out and installs it with one click. The update must be signed with the project's key, so no one else can push one.
 
 ## Screenshots
 
@@ -100,8 +101,8 @@ Text, links, files and whole folders go straight from one device to another over
 | macOS | ✅ Works | Tested on Apple silicon. |
 | Android | ✅ Works | Tested on the emulator (API 36). |
 | iOS | ✅ Works | Tested in the simulator (iOS 27). |
-| Windows | 🛠 Planned | Not built yet. |
-| Linux | 🛠 Planned | Not built yet. |
+| Windows | 🧪 Builds | Built and packaged by the release workflow; not yet tested on a PC. |
+| Linux | 🧪 Builds | Built and packaged by the release workflow (AppImage, .deb, .rpm); not yet tested on a PC. |
 | Web | 🛠 Planned | Browser version over WebRTC, see [Roadmap](#roadmap). |
 
 ### Known limitations
@@ -123,8 +124,11 @@ sequenceDiagram
     participant R as Receiver
     R-->>S: mDNS: _onedrop._udp (name, id, fingerprint, port)
     S->>R: QUIC + TLS 1.3, both certificates pinned by fingerprint
-    S->>R: Hello, then Offer (names, sizes, chunk size)
-    Note over S,R: Both screens show the same 6-digit code
+    S->>R: Hello and a commitment to a random nonce
+    R->>S: Hello and its own random nonce
+    S->>R: Reveal the nonce
+    Note over S,R: Both screens show the same 6-digit code.<br/>First time: the sender's user checks it
+    S->>R: Offer (names, sizes, chunk size)
     R->>S: Accept (and the chunks it already has, for resume)
     loop On parallel data streams
         S->>R: Chunk + BLAKE3 hash
@@ -140,6 +144,15 @@ sequenceDiagram
 - **Integrity:** the receiver writes into `<save folder>/.onedrop-partial/` and checks every chunk. A file gets its real name only after its whole-file hash matches, so a half-written file never shows up as finished.
 - **Resume:** a small journal next to each partial file records the chunks that arrived. When the sender tries again, only the missing chunks travel.
 - **Speed:** on one Mac over loopback, a 1 GB file moves at about 150 MB/s with flat memory use.
+
+### Security
+
+- **Verification code.** Both devices add a random nonce to every connection, and the sender commits to its nonce before it sees the other one. A device in the middle therefore cannot make the two codes match; they would match only by a one-in-a-million chance. The first time you send to a device, the app asks you to compare the codes, and nothing (not even file names) leaves before you say they match. The receiving screen shows the code while the sender checks.
+- **Trust.** A trusted device is remembered by its certificate, not its name. The Accept dialog shows *New device* and the start of the fingerprint, and warns when a new device uses the name of one you trust.
+- **Nothing overwritten.** Each received folder goes into a new folder (`Photos (1)` if `Photos` exists) and a file never replaces another, so a sender cannot add files to your folders. The save folder cannot be your home folder, a system folder or a settings folder such as `Library`, `AppData` or `.ssh`.
+- **Marked as downloaded.** Received files carry the system's download mark (quarantine on macOS, Mark of the Web on Windows), so Gatekeeper or SmartScreen checks them before they run. **Open** shows apps, scripts and other files that can run code in their folder instead of starting them.
+- **Limits for strangers.** The receiver caps connections, waiting offers, names, offer sizes and timeouts, so a device on the same Wi‑Fi cannot freeze or fill it up. Trusted devices are not held back by these limits. Partial files nobody resumes are deleted after 7 days.
+- **Signed updates.** The desktop app installs only updates signed with the project's update key, and the signature names the version, so an old release cannot be passed off as new. The update check only asks GitHub which version is newest; it can be turned off in Settings.
 
 ### Architecture
 
@@ -260,6 +273,7 @@ Every secret is optional. Without them the release still builds, with the drawba
 |---|---|---|
 | `ANDROID_KEYSTORE` (the `.jks` file), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD` | Sign the APK with your own key, so each release installs over the last one | A new throwaway key each release: people must uninstall before they update |
 | `APPLE_CERTIFICATE` (Developer ID `.p12`), `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD` (app-specific password), `APPLE_TEAM_ID` | Sign and notarize the macOS app | Signed ad hoc: people allow it once under System Settings → Privacy & Security |
+| `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | Sign the desktop update packages and publish `latest.json`, so installed apps can update themselves | Installed apps do not see the release; people download it by hand |
 | `IOS_CERTIFICATE` (`.p12`), `IOS_CERTIFICATE_PASSWORD`, `IOS_MOBILE_PROVISION` (`.mobileprovision`), `APPLE_DEVELOPMENT_TEAM` | Sign the `.ipa`. The repository variable `IOS_EXPORT_METHOD` picks the export: `app-store-connect` (default, for TestFlight) or `release-testing` (ad hoc). An ad hoc `.ipa` lists the registered iPhones' device IDs, and releases are public, so use it only if that is fine | An unsigned `.ipa`, which AltStore or Sideloadly can sign with your own Apple ID |
 
 Make an Android key once and keep it safe; a lost key means people must reinstall:
@@ -267,6 +281,14 @@ Make an Android key once and keep it safe; a lost key means people must reinstal
 ```bash
 keytool -genkeypair -v -keystore upload-key.jks -alias upload -keyalg RSA -keysize 2048 -validity 10000
 ```
+
+Make the update key once. Its public half goes into `plugins.updater.pubkey` in `apps/client/src-tauri/tauri.conf.json`; the private half goes into `TAURI_SIGNING_PRIVATE_KEY`, and its password, if you gave it one, into `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. Keep a backup of the key file: a lost key means installed apps can no longer update themselves:
+
+```bash
+npx tauri signer generate -w ~/.tauri/onedrop-updater.key
+```
+
+Each release then carries the signed packages (`.app.tar.gz`, `-setup.exe`, `.msi`, `.AppImage`, each with a `.sig`) and a `latest.json` that lists them. The apps read `releases/latest/download/latest.json`, so pre-releases are never offered as updates. A `.deb` or `.rpm` install is told to download the new version by hand.
 
 Windows builds are not code-signed yet, so SmartScreen may ask people to choose **More info → Run anyway**.
 
@@ -302,7 +324,7 @@ onedrop send --text "Meeting at 5, Room 3" --to "blue fox"
 
 - `--to` takes a device name (or part of it), an id, an IP, or `IP:PORT`.
 - If mDNS is blocked on your network, pass the address and fingerprint: `--to 192.168.1.8:47820 --fp <fingerprint>`. `onedrop id` prints the fingerprint.
-- Check that both sides show the same verification code.
+- The first time, `send` shows the verification code and asks whether the receiver shows the same one; nothing is sent before you answer yes. `--fp` (a fingerprint you checked another way) or `--yes` skips the question.
 - If a transfer breaks, run the same command again. Data that already arrived is not sent again.
 
 ## Permissions and troubleshooting
@@ -348,7 +370,7 @@ dist/                   finished builds (not in git)
 - [x] **Phase 0: core engine and CLI.** Discovery, encrypted QUIC transfers, chunk hashing and resume.
 - [ ] **Phase 1: apps.** Done: macOS, Android and iOS apps with sending, receiving, progress and history. Next: phone file access, QR connect, background transfers, menu bar icon, and Windows and Linux builds.
 - [ ] **Phase 2: website.** Browser to browser and browser to app over WebRTC, with a small signaling server.
-- [ ] **Phase 3: hardening.** Signing, store releases, auto-update, TCP fallback, network chaos tests.
+- [ ] **Phase 3: hardening.** Done: Android signing and signed desktop auto-update. Next: Apple and Windows signing, store releases, TCP fallback, network chaos tests.
 - [ ] **Phase 4: system integration.** Share sheet, Windows context menu, clipboard sync, several receivers at once.
 
 The full plan is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#10-roadmap).

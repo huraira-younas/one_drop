@@ -17,6 +17,7 @@ pub mod messages;
 pub mod path;
 pub mod resume;
 pub mod sas;
+pub mod text;
 
 pub use chunk::{ChunkBitmap, ChunkRange, RootHasher};
 pub use frame::{FrameDecoder, FrameError};
@@ -24,7 +25,7 @@ pub use ids::{DeviceId, Fingerprint, TransferId};
 pub use messages::*;
 
 /// Current protocol version, sent in [`Hello`].
-pub const PROTOCOL_VERSION: u16 = 1;
+pub const PROTOCOL_VERSION: u16 = 2;
 
 /// QUIC ALPN identifier.
 pub const ALPN: &[u8] = b"onedrop/1";
@@ -54,6 +55,22 @@ pub const MAX_CHUNK_SIZE: u32 = 1 << 24;
 /// Largest control frame payload: 16 MiB (enough for an offer of a folder
 /// with tens of thousands of files).
 pub const MAX_CONTROL_FRAME: usize = 16 << 20;
+
+/// Largest `Hello` or pairing frame. They are tiny; a small limit keeps a
+/// stranger from making a device buffer megabytes before it is identified.
+pub const MAX_HANDSHAKE_FRAME: usize = 4 << 10;
+
+/// Most entries (files and folders) one offer may list.
+pub const MAX_OFFER_ENTRIES: usize = 100_000;
+
+/// Most chunks one offer may have, over all its files. The receiver keeps a
+/// 32-byte hash per chunk, so this caps that memory at 64 MiB whatever sizes
+/// a sender claims. With the default chunk size it allows 8 TiB, and senders
+/// pick larger chunks for more.
+pub const MAX_CHUNKS_PER_OFFER: u64 = 1 << 21;
+
+/// Longest MIME type kept in an offer entry.
+pub const MAX_MIME_LEN: usize = 255;
 
 /// Largest data-stream header frame payload.
 pub const MAX_CHUNK_HEADER_FRAME: usize = 256;

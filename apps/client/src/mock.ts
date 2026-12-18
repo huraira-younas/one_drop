@@ -1,7 +1,7 @@
 // A pretend engine for the browser preview. It only imitates the real one:
 // devices and transfers are made up, and progress is simulated.
 
-import type { Item, Peer, Snapshot, Status } from './types';
+import type { Item, Peer, Snapshot, Status, UpdateProgress } from './types';
 
 type Sub = (s: Snapshot) => void;
 
@@ -12,10 +12,10 @@ export function createMock() {
   // Add ?phone to the address to preview the app as it looks on a phone.
   const phone = new URLSearchParams(location.search).has('phone');
   const peers: Peer[] = [
-    { id: 'fox', name: 'Blue Fox', os: 'windows', kind: 'desktop', addrs: ['192.168.1.14:47820'], trusted: true, manual: false },
-    { id: 'lynx', name: 'Bold Lynx', os: 'android', kind: 'mobile', addrs: ['192.168.1.22:47820'], trusted: false, manual: false },
-    { id: 'owl', name: 'Quiet Owl', os: 'ios', kind: 'mobile', addrs: ['192.168.1.31:47820'], trusted: true, manual: false },
-    { id: 'panda', name: 'Red Panda', os: 'linux', kind: 'desktop', addrs: ['192.168.1.40:47820'], trusted: false, manual: false },
+    { id: 'fox', name: 'Blue Fox', os: 'windows', kind: 'desktop', addrs: ['192.168.1.14:47820'], trusted: true, manual: false, nameClash: false },
+    { id: 'lynx', name: 'Bold Lynx', os: 'android', kind: 'mobile', addrs: ['192.168.1.22:47820'], trusted: false, manual: false, nameClash: false },
+    { id: 'owl', name: 'Quiet Owl', os: 'ios', kind: 'mobile', addrs: ['192.168.1.31:47820'], trusted: true, manual: false, nameClash: false },
+    { id: 'panda', name: 'Red Panda', os: 'linux', kind: 'desktop', addrs: ['192.168.1.40:47820'], trusted: false, manual: false, nameClash: false },
   ];
   const item = (p: Partial<Item> & Pick<Item, 'id' | 'name' | 'peerId' | 'status'>): Item => ({
     dir: 'out',
@@ -30,6 +30,10 @@ export function createMock() {
     error: null,
     code: null,
     at: now,
+    peerFingerprint: null,
+    peerTrusted: false,
+    nameClash: false,
+    confirm: false,
     ...p,
   });
   const snap: Snapshot = {
@@ -47,6 +51,7 @@ export function createMock() {
       appearance: 'system',
       visibility: 'everyone',
       autoAccept: true,
+      checkUpdates: true,
       saveDir: '~/Downloads/One Drop',
       trusted: [
         { id: 'fox', name: 'Blue Fox', os: 'windows', kind: 'desktop' },
@@ -57,13 +62,17 @@ export function createMock() {
     items: [
       item({ id: 't1', name: 'trip-2026.mp4', peerId: 'fox', status: 'active', totalBytes: 2458 * MB, doneBytes: 1220 * MB, speed: 38 * MB }),
       item({ id: 't8', name: 'Lecture recordings', kind: 'folder', count: 24, dir: 'in', peerId: 'owl', status: 'active', totalBytes: 3400 * MB, doneBytes: 600 * MB, speed: 31 * MB }),
-      item({ id: 't2', name: 'Photos from Hunza', kind: 'folder', count: 148, dir: 'in', peerId: 'lynx', status: 'waiting', totalBytes: 1126 * MB, code: '157 447' }),
+      item({ id: 't2', name: 'Photos from Hunza', kind: 'folder', count: 148, dir: 'in', peerId: 'lynx', status: 'waiting', totalBytes: 1126 * MB, code: '157 447', peerFingerprint: '8F3A 61C2 0B9E 47D5' }),
       item({ id: 't3', name: 'build-logs', kind: 'folder', count: 2041, peerId: 'panda', status: 'interrupted', totalBytes: 412 * MB, doneBytes: 152 * MB, error: 'The connection to Red Panda dropped' }),
       item({ id: 't4', name: 'Sending the photos now', kind: 'text', text: 'Sending the photos now', dir: 'in', peerId: 'lynx', status: 'done', at: now - 40 * 60e3 }),
       item({ id: 't5', name: 'design-handoff.zip', peerId: 'panda', status: 'done', totalBytes: 860 * MB, doneBytes: 860 * MB, at: now - 3 * 3600e3 }),
       item({ id: 't6', name: 'report-q4.pdf', dir: 'in', peerId: 'owl', status: 'done', totalBytes: 3.2 * MB, doneBytes: 3.2 * MB, at: now - 4 * 3600e3 }),
       item({ id: 't7', name: 'invoice-nov.pdf', peerId: 'owl', status: 'declined', totalBytes: 1.1 * MB, at: now - 26 * 3600e3 }),
     ],
+    // Add ?pairing to the address to see a device comparing codes.
+    pairing: new URLSearchParams(location.search).has('pairing')
+      ? [{ peerId: 'panda', peerName: 'Red Panda', code: '640 218' }]
+      : [],
     // Add ?blocked to the address to see the local network warning.
     network: {
       listening: true,
@@ -74,6 +83,7 @@ export function createMock() {
   };
 
   const subs = new Set<Sub>();
+  const progress = new Set<(p: UpdateProgress) => void>();
   const emit = () => {
     const copy = structuredClone(snap);
     subs.forEach((s) => s(copy));
@@ -91,8 +101,15 @@ export function createMock() {
   const newItem = (peerId: string, p: Partial<Item>) => {
     const peer = peers.find((x) => x.id === peerId);
     if (!peer) throw 'That device is not around any more';
-    const it = item({ id: 'n' + next++, name: 'file', peerId, status: 'asking', code: '208 913', ...p });
+    // A device not sent to before: the user compares the code first.
+    const confirm = !peer.trusted && !checked.has(peerId);
+    const it = item({ id: 'n' + next++, name: 'file', peerId, status: 'asking', code: '208 913', confirm, ...p });
     snap.items.unshift(it);
+    if (!confirm) proceed(it);
+    return it.id;
+  };
+  const checked = new Set<string>();
+  const proceed = (it: Item) =>
     setTimeout(() => {
       if (it.status === 'asking') {
         set(it, it.kind === 'text' ? 'done' : 'active');
@@ -101,11 +118,9 @@ export function createMock() {
         emit();
       }
     }, 1500);
-    return it.id;
-  };
 
   // A device that comes and goes, to show devices appearing and leaving.
-  const otter: Peer = { id: 'otter', name: 'Swift Otter', os: 'macos', kind: 'desktop', addrs: ['192.168.1.52:47820'], trusted: false, manual: false };
+  const otter: Peer = { id: 'otter', name: 'Swift Otter', os: 'macos', kind: 'desktop', addrs: ['192.168.1.52:47820'], trusted: false, manual: false, nameClash: false };
   const toggleOtter = () => {
     const i = peers.indexOf(otter);
     if (i >= 0) peers.splice(i, 1);
@@ -152,6 +167,17 @@ export function createMock() {
         snap.settings.trusted.push({ id: it.peerId, name: it.peerName, os: 'android', kind: 'mobile' });
       }
     },
+    confirm_code: ({ id, ok }) => {
+      const it = find(id);
+      it.confirm = false;
+      if (ok) {
+        checked.add(it.peerId);
+        proceed(it);
+      } else {
+        set(it, 'cancelled');
+        it.code = null;
+      }
+    },
     pause_transfer: ({ id }) => set(find(id), 'paused'),
     resume_transfer: ({ id }) => {
       const it = find(id);
@@ -169,7 +195,7 @@ export function createMock() {
     clear_history: () => {
       snap.items = snap.items.filter((i) => ['connecting', 'asking', 'waiting', 'active', 'paused', 'interrupted'].includes(i.status));
     },
-    open_item: () => {},
+    open_item: () => true,
     reveal_item: () => {},
     copy_text: ({ id }) => navigator.clipboard?.writeText(find(id).text ?? ''),
     set_name: ({ name }) => {
@@ -184,6 +210,25 @@ export function createMock() {
     set_auto_accept: ({ on }) => {
       snap.settings.autoAccept = on;
     },
+    open_release_notes: () => window.open('https://github.com/huraira-younas/one_drop/releases/latest', '_blank'),
+    set_check_updates: ({ on }) => {
+      snap.settings.checkUpdates = on;
+    },
+    // A pretend release, so the update banner can be designed here.
+    check_update: () => new Promise((ok) => setTimeout(() => ok({ version: '0.2.0', current: snap.me.version }), 600)),
+    install_update: () =>
+      new Promise((_, fail) => {
+        const total = 12 * MB;
+        let done = 0;
+        const tick = setInterval(() => {
+          done = Math.min(total, done + 0.6 * MB);
+          progress.forEach((cb) => cb({ done, total }));
+          if (done >= total) {
+            clearInterval(tick);
+            fail('The browser preview cannot install updates.');
+          }
+        }, 120);
+      }),
     choose_save_dir: () => false,
     untrust: ({ id }) => {
       snap.settings.trusted = snap.settings.trusted.filter((t) => t.id !== id);
@@ -204,7 +249,7 @@ export function createMock() {
     add_address: ({ address }) => {
       const id = 'manual:' + address;
       if (!peers.some((p) => p.id === id)) {
-        peers.push({ id, name: String(address), os: 'other', kind: 'desktop', addrs: [address], trusted: false, manual: true });
+        peers.push({ id, name: String(address), os: 'other', kind: 'desktop', addrs: [address], trusted: false, manual: true, nameClash: false });
       }
       return id;
     },
@@ -221,6 +266,10 @@ export function createMock() {
     subscribe(cb: Sub) {
       subs.add(cb);
       return () => subs.delete(cb);
+    },
+    onProgress(cb: (p: UpdateProgress) => void) {
+      progress.add(cb);
+      return () => progress.delete(cb);
     },
   };
 }

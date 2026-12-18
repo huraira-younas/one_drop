@@ -3,6 +3,7 @@ import type { Ctx } from '../App';
 import { api } from '../api';
 import { Icon } from '../icons';
 import { deviceIcon, model } from '../format';
+import { progressText } from '../updates';
 import type { Appearance, DeviceKind, Os, Visibility } from '../types';
 
 export function Settings({ ctx }: { ctx: Ctx }) {
@@ -103,9 +104,50 @@ export function Settings({ ctx }: { ctx: Ctx }) {
         {s.trusted.length === 0 && <p className="subtle">No trusted devices. Every transfer will ask first.</p>}
       </div>
 
+      {ctx.updates.supported && <UpdatesCard ctx={ctx} />}
+
       <p className="foot">
         One Drop {snap.me.version} · files go straight between devices, never through a server
       </p>
     </section>
+  );
+}
+
+function UpdatesCard({ ctx }: { ctx: Ctx }) {
+  const { snap, run, updates: u } = ctx;
+  let status = `You have One Drop ${snap.me.version}.`;
+  if (u.checking) status = 'Checking for a new version…';
+  else if (u.progress) status = `Downloading ${u.info?.version ?? 'the update'}: ${progressText(u.progress)}`;
+  else if (u.info) status = `One Drop ${u.info.version} is available. You have ${u.info.current}.`;
+  else if (u.upToDate) status = `You have the newest version, ${snap.me.version}.`;
+  return (
+    <div className="card">
+      <h2>Updates</h2>
+      <label className="choice">
+        <input
+          type="checkbox"
+          checked={snap.settings.checkUpdates}
+          onChange={() => run(api.setCheckUpdates(!snap.settings.checkUpdates))}
+        />
+        Check for new versions automatically
+      </label>
+      <div className="row-head">
+        <span style={{ flex: '1 1 auto', minWidth: 0 }} className="muted" role="status">
+          {status}
+        </span>
+        {u.info && !u.progress ? (
+          <button className="btn md primary" onClick={u.install}>
+            Install and restart
+          </button>
+        ) : (
+          <button className="btn md" onClick={() => u.check(true)} disabled={u.checking || !!u.progress}>
+            Check now
+          </button>
+        )}
+      </div>
+      <p className="subtle">
+        Only asks GitHub which version is newest. Updates are signed, and nothing is installed until you choose to.
+      </p>
+    </div>
   );
 }

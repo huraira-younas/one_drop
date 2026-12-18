@@ -74,7 +74,14 @@ function Row({ ctx, h }: { ctx: Ctx; h: Item }) {
         </button>
       )}
       {files && ok && !out && h.kind === 'file' && (
-        <button className="btn sm" onClick={() => run(api.open(h.id))}>
+        <button
+          className="btn sm"
+          onClick={async () => {
+            if ((await run(api.open(h.id))) === false) {
+              ctx.flash('This kind of file can run code, so it is shown in its folder. Open it there if you trust it.');
+            }
+          }}
+        >
           Open
         </button>
       )}

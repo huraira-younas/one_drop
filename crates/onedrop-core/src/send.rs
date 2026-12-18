@@ -5,7 +5,7 @@
 //! locally, because the file's root hash covers every chunk. That re-read is
 //! disk-speed, and it also catches a source file that changed in between.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{self, File};
 use std::io;
 use std::net::SocketAddr;
@@ -21,25 +21,34 @@ use onedrop_proto::chunk::{
 use onedrop_proto::frame::encode_frame;
 use onedrop_proto::{
     Accept, ChunkBitmap, ChunkHeader, Control, DEFAULT_CHUNK_SIZE, DeclineReason, DeviceInfo,
-    EntryKind, FileDone,
-    Fingerprint, MAX_CHUNK_HEADER_FRAME, Offer, OfferEntry, OfferPayload, STREAM_KIND_DATA,
-    TransferId,
+    EntryKind, FileDone, Fingerprint, MAX_CHUNK_HEADER_FRAME, MAX_CHUNK_SIZE, MAX_CHUNKS_PER_OFFER,
+    MAX_OFFER_ENTRIES, Offer, OfferEntry, OfferPayload, STREAM_KIND_DATA, TransferId,
 };
 use quinn::{Connection, Endpoint, RecvStream, SendStream, VarInt};
 use ring::rand::{SecureRandom, SystemRandom};
-use tokio::sync::{Notify, mpsc};
+use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::task::spawn_blocking;
 
 use crate::events::{Direction, Event, EventTx, emit};
 use crate::fsio::read_exact_at;
 use crate::identity::Identity;
-use crate::net::{CLOSE_DONE, CLOSE_ERROR, connect, exchange_hello, read_control, write_control};
+use crate::net::{
+    CLOSE_DONE, CLOSE_ERROR, connect, handshake_as_sender, kind, peer_text, read_control,
+    write_control,
+};
 
 /// How long to wait for the receiver to accept (a person is deciding).
 const OFFER_TIMEOUT: Duration = Duration::from_secs(10 * 60 + 30);
 
 /// How often one file may fail its final verification before giving up.
 const MAX_FILE_RETRIES: u32 = 3;
+
+/// How long the receiver has to finish `Hello` and pairing.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long the user has to compare the verification code before sending.
+/// The receiver waits a little longer for the offer.
+pub const CONFIRM_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// OS clutter that is never sent from inside a folder.
 const SKIPPED_NAMES: &[&str] = &[".DS_Store", "Thumbs.db", "desktop.ini"];
@@ -70,6 +79,10 @@ pub struct SendOptions {
     /// Testing aid: drop the connection after sending this many chunks, to
     /// exercise resume.
     pub abort_after_chunks: Option<u64>,
+    /// Ask the user to compare the verification code before anything about
+    /// the transfer leaves this device (see [`Event::ConfirmCode`]). For
+    /// receivers whose certificate the user has not checked before.
+    pub confirm: bool,
 }
 
 impl Default for SendOptions {
@@ -78,6 +91,7 @@ impl Default for SendOptions {
             streams: 4,
             chunk_size: DEFAULT_CHUNK_SIZE,
             abort_after_chunks: None,
+            confirm: false,
         }
     }
 }
@@ -131,7 +145,8 @@ pub async fn send(
     offer.validate().context("cannot send these items")?;
 
     let (conn, peer_fp) = connect(endpoint, identity, addr, expected).await?;
-    let result = run(&conn, peer_fp, me, offer, sources, opts, events).await;
+    let my_fp = identity.fingerprint();
+    let result = run(&conn, &my_fp, peer_fp, me, offer, sources, opts, events).await;
     match &result {
         Ok(_) => conn.close(VarInt::from_u32(CLOSE_DONE), b"done"),
         Err(err) => conn.close(VarInt::from_u32(CLOSE_ERROR), format!("{err:#}").as_bytes()),
@@ -148,8 +163,10 @@ pub async fn send(
     result
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run(
     conn: &Connection,
+    my_fp: &Fingerprint,
     peer_fp: Fingerprint,
     me: &DeviceInfo,
     offer: Offer,
@@ -157,16 +174,47 @@ async fn run(
     opts: &SendOptions,
     events: &EventTx,
 ) -> Result<SendOutcome> {
-    let (mut send, mut recv) = conn.open_bi().await?;
-    let peer = exchange_hello(&mut send, &mut recv, me, &peer_fp).await?;
+    let opening = async {
+        let (mut send, mut recv) = conn.open_bi().await?;
+        let hs = handshake_as_sender(conn, &mut send, &mut recv, me, my_fp, &peer_fp).await?;
+        anyhow::Ok((send, recv, hs))
+    };
+    let (mut send, mut recv, hs) = tokio::time::timeout(HANDSHAKE_TIMEOUT, opening)
+        .await
+        .map_err(|_| anyhow!("the other device did not answer in time"))??;
+    let peer = hs.peer;
     emit(
         events,
         Event::Connected {
             peer: peer.clone(),
             fingerprint: peer_fp,
             direction: Direction::Send,
+            code: hs.code,
         },
     );
+
+    if opts.confirm {
+        let (respond, answer) = oneshot::channel();
+        emit(
+            events,
+            Event::ConfirmCode {
+                peer: peer.clone(),
+                fingerprint: peer_fp,
+                code: hs.code,
+                respond,
+            },
+        );
+        // Stop waiting at once if the receiver goes away meanwhile.
+        tokio::select! {
+            biased;
+            answer = tokio::time::timeout(CONFIRM_TIMEOUT, answer) => match answer {
+                Ok(Ok(true)) => {}
+                Ok(Ok(false) | Err(_)) => bail!("stopped before sending"),
+                Err(_) => bail!("the code was not confirmed in time"),
+            },
+            _ = conn.closed() => bail!("{} went away before the code was checked", peer.name),
+        }
+    }
 
     let transfer_id = offer.transfer_id;
     let entries = match &offer.payload {
@@ -187,8 +235,13 @@ async fn run(
             }
             .into());
         }
-        Some(Control::Error(e)) => bail!("{} refused: {:?}: {}", peer.name, e.code, e.message),
-        Some(other) => bail!("expected Accept or Decline, got {other:?}"),
+        Some(Control::Error(e)) => bail!(
+            "{} refused: {:?}: {}",
+            peer.name,
+            e.code,
+            peer_text(&e.message)
+        ),
+        Some(other) => bail!("expected Accept or Decline, got {}", kind(&other)),
         None => bail!("{} closed the connection", peer.name),
     };
     ensure!(
@@ -224,7 +277,9 @@ async fn wait_transfer_done(recv: &mut RecvStream) -> Result<()> {
     loop {
         match read_control(recv).await? {
             Some(Control::TransferDone(_)) => return Ok(()),
-            Some(Control::Error(e)) => bail!("receiver error {:?}: {}", e.code, e.message),
+            Some(Control::Error(e)) => {
+                bail!("receiver error {:?}: {}", e.code, peer_text(&e.message))
+            }
             Some(_) => {}
             None => bail!("receiver closed the connection before confirming"),
         }
@@ -253,7 +308,13 @@ async fn send_files(
     let mut files = Vec::new();
     let mut queue = VecDeque::new();
     let (mut total_bytes, mut resumed_bytes) = (0u64, 0u64);
+    let mut asked = HashSet::with_capacity(accept.files.len());
     for wanted in &accept.files {
+        ensure!(
+            asked.insert(wanted.file_id),
+            "receiver asked for file_id {} twice",
+            wanted.file_id
+        );
         let entry = by_id
             .get(&wanted.file_id)
             .with_context(|| format!("receiver asked for unknown file_id {}", wanted.file_id))?;
@@ -303,6 +364,7 @@ async fn send_files(
         let _ = send.finish();
     });
 
+    let queue_len = queue.len();
     let shared = Arc::new(Shared {
         transfer_id,
         files,
@@ -334,9 +396,17 @@ async fn send_files(
         .collect();
 
     let mut retries: HashMap<u32, u32> = HashMap::new();
+    // A chunk only fails its check if memory or a disk flips bits, so a
+    // receiver asking again and again is broken or hostile.
+    let max_nacks = 1_000 + queue_len / 4;
+    let mut nacks = 0usize;
     let result = loop {
         match read_control(&mut recv).await {
             Ok(Some(Control::ChunkNack(nack))) => {
+                nacks += 1;
+                if nacks > max_nacks {
+                    break Err(anyhow!("{} keeps asking for chunks again", peer.name));
+                }
                 tracing::warn!(
                     file_id = nack.file_id,
                     index = nack.index,
@@ -358,9 +428,13 @@ async fn send_files(
                 break Err(anyhow!("{} cancelled the transfer", peer.name));
             }
             Ok(Some(Control::Error(e))) => {
-                break Err(anyhow!("receiver error {:?}: {}", e.code, e.message));
+                break Err(anyhow!(
+                    "receiver error {:?}: {}",
+                    e.code,
+                    peer_text(&e.message)
+                ));
             }
-            Ok(Some(other)) => tracing::debug!("ignoring control message {other:?}"),
+            Ok(Some(other)) => tracing::debug!("ignoring control message {}", kind(&other)),
             Ok(None) => {
                 break Err(shared
                     .failure()
@@ -440,7 +514,9 @@ impl Shared {
     }
 
     fn requeue_chunk(&self, file_id: u32, index: u64) {
-        if let Some(file) = self.file_index(file_id) {
+        if let Some(file) = self.file_index(file_id)
+            && index < self.files[file].count
+        {
             self.push([Work {
                 file,
                 index,
@@ -670,6 +746,7 @@ fn build_manifest(paths: &[PathBuf], chunk_size: u32) -> Result<Manifest> {
     };
     for path in paths {
         let meta = fs::metadata(path).with_context(|| format!("cannot read {}", path.display()))?;
+        builder.check_size()?;
         let name = path
             .file_name()
             .with_context(|| format!("{} has no file name", path.display()))?
@@ -683,6 +760,15 @@ fn build_manifest(paths: &[PathBuf], chunk_size: u32) -> Result<Manifest> {
             bail!("{} is not a file or folder", path.display());
         }
     }
+    builder.check_size()?;
+    // Very large transfers get larger chunks, to stay under the receiver's
+    // chunk limit.
+    let fitted = fit_chunk_size(&builder.entries, chunk_size)?;
+    for e in builder.entries.iter_mut() {
+        if e.kind == EntryKind::File {
+            e.chunk_size = fitted;
+        }
+    }
     Ok((
         OfferPayload::Files {
             entries: builder.entries,
@@ -690,6 +776,26 @@ fn build_manifest(paths: &[PathBuf], chunk_size: u32) -> Result<Manifest> {
         },
         builder.sources,
     ))
+}
+
+/// The smallest chunk size from `preferred` up that keeps the whole offer
+/// within [`MAX_CHUNKS_PER_OFFER`].
+fn fit_chunk_size(entries: &[OfferEntry], preferred: u32) -> Result<u32> {
+    let mut size = preferred;
+    loop {
+        let chunks: u64 = entries
+            .iter()
+            .filter(|e| e.kind == EntryKind::File)
+            .map(|e| chunk_count(e.size, size))
+            .sum();
+        if chunks <= MAX_CHUNKS_PER_OFFER {
+            return Ok(size);
+        }
+        if size >= MAX_CHUNK_SIZE {
+            bail!("this is too much for one transfer; send it in parts");
+        }
+        size = (size * 2).min(MAX_CHUNK_SIZE);
+    }
 }
 
 struct ManifestBuilder {
@@ -700,6 +806,14 @@ struct ManifestBuilder {
 }
 
 impl ManifestBuilder {
+    fn check_size(&self) -> Result<()> {
+        ensure!(
+            self.entries.len() <= MAX_OFFER_ENTRIES,
+            "more than {MAX_OFFER_ENTRIES} files and folders; send them in parts"
+        );
+        Ok(())
+    }
+
     fn next_id(&self) -> Result<u32> {
         u32::try_from(self.entries.len()).context("too many files in one transfer")
     }
@@ -740,6 +854,7 @@ impl ManifestBuilder {
             .collect::<io::Result<Vec<_>>>()?;
         children.sort_by_key(|c| c.file_name());
         for child in children {
+            self.check_size()?;
             let name = child.file_name().to_string_lossy().into_owned();
             if SKIPPED_NAMES.contains(&name.as_str()) {
                 continue;

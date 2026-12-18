@@ -1,4 +1,4 @@
-# One Drop Protocol — v1 (draft)
+# One Drop Protocol — v2
 
 This document describes how two One Drop devices find each other, connect and send files.
 The code lives in `crates/onedrop-proto`: types, encoding and pure logic only, with no network or disk I/O. That is why the same crate can also run in the browser through WASM.
@@ -11,7 +11,7 @@ The code lives in `crates/onedrop-proto`: types, encoding and pure logic only, w
 
 | Name | Value |
 |---|---|
-| Protocol version | `1` |
+| Protocol version | `2` (v1 had a verification code an attacker could steer) |
 | QUIC ALPN | `onedrop/1` |
 | QUIC port (UDP) | `47820` (if busy, any free port; discovery carries the real port) |
 | mDNS service | `_onedrop._udp.local.` |
@@ -19,6 +19,9 @@ The code lives in `crates/onedrop-proto`: types, encoding and pure logic only, w
 | Default chunk size | 4 MiB (`1 << 22`) |
 | Allowed chunk size | 64 KiB to 16 MiB, a power of two |
 | Max control frame | 16 MiB (so a folder with thousands of files fits in one `Offer`) |
+| Max `Hello` / pairing frame | 4 KiB |
+| Max entries in one offer | 100,000 |
+| Max chunks in one offer | 2,097,152 (`1 << 21`); senders pick a larger chunk size to stay under it |
 | Max inline text | 256 KiB (longer text is sent as a `.txt` file) |
 
 ---
@@ -34,10 +37,14 @@ The code lives in `crates/onedrop-proto`: types, encoding and pure logic only, w
 
 On the first pairing, both screens show a 6-digit code. If the user checks that both match, a man-in-the-middle is not possible.
 
+The code is new for every connection. Both sides add a random 32-byte nonce, and the sender commits to its nonce before it sees the receiver's (see §6). Neither side can choose its nonce after seeing the other's, so an attacker who relays between two devices gets two independent random codes. They match with a chance of one in a million, and a mismatch shows on screen.
+
 ```
-a, b = the two fingerprints, smaller first (byte-wise sort)
-h    = BLAKE3("onedrop/sas/v1" || a || b)
-code = u32_be(h[0..4]) % 1_000_000   → 6 digits, zero-padded, "123 456"
+commit = BLAKE3("onedrop/sas-commit/v2" || sender_nonce)
+a, b   = the two fingerprints, smaller first (byte-wise sort)
+ekm    = TLS exporter, label "EXPORTER-onedrop-sas", empty context, 32 bytes
+h      = BLAKE3("onedrop/sas/v2" || a || b || sender_nonce || receiver_nonce || ekm)
+code   = u64_be(h[0..8]) % 1_000_000   → 6 digits, zero-padded, "123 456"
 ```
 
 ---
@@ -51,7 +58,7 @@ code = u32_be(h[0..4]) % 1_000_000   → 6 digits, zero-padded, "123 456"
 
 | Key | Meaning | Example |
 |---|---|---|
-| `v` | protocol version | `1` |
+| `v` | protocol version; devices on other versions are still listed, and connecting explains which side to update | `2` |
 | `id` | device_id (hex) | `9f2c…` |
 | `n` | device name | `Blue Fox` |
 | `t` | device kind | `desktop` / `mobile` / `web` / `cli` |
@@ -106,8 +113,16 @@ The same link can be pasted into "Connect by address". The `fp` from the link is
 - The verifier does not use certificate authorities. It computes the peer certificate's fingerprint and matches it against the fingerprint from discovery, the QR link or the trusted list (pinning).
 - Transport tuning:
   - idle timeout 30 s, keep-alive 5 s
-  - stream receive window 16 MiB, connection receive window 64 MiB
-  - max concurrent uni streams 16
+  - stream receive window 16 MiB
+  - Until the receiver accepts an offer: connection receive window 2 MiB, one bidi stream, no uni streams. After it accepts: 64 MiB and 16 uni streams.
+- Limits on the receiver, so a stranger on the network cannot exhaust memory:
+  - a new address must first answer a QUIC retry, so a forged source address cannot hold a connection slot
+  - at most 64 TLS handshakes at once, and 8 from one address, each within 5 s; more are refused
+  - after the handshake, at most 24 connections from untrusted devices, and 6 from one address; more are closed as busy. Trusted devices do not count.
+  - 10 s to finish `Hello` and pairing, then 135 s to deliver the `Offer` (the sender's user may be comparing the code, see §6)
+  - at most 4 offers from untrusted devices waiting for the user, and 2 from one device; more are declined as `Busy`. Trusted devices skip these limits.
+  - offers up to 1 MiB are read freely; larger ones from untrusted devices share a 64 MiB budget, and one that does not fit is refused at once
+  - an offer whose sender leaves before the user answers is withdrawn from the screen
 
 ### 4.1 Framing
 
@@ -138,16 +153,19 @@ enum Control {
     FileResult(FileResult),   // 9  receiver → sender: whether the file verified
     TransferDone(TransferId), // 10 receiver → sender: everything is saved
     Error(ErrorMsg),          // 11
+    PairCommit([u8; 32]),     // 12 sender → receiver: commitment to the sender's nonce
+    PairNonce([u8; 32]),      // 13 receiver → sender: the receiver's nonce
+    PairReveal([u8; 32]),     // 14 sender → receiver: the sender's nonce
 }
 ```
 
 The real structs are in `crates/onedrop-proto/src/messages.rs`. Key fields:
 
-- **Hello:** `protocol_version`, `DeviceInfo { id, name, kind, os, app_version }`. On a version mismatch, send `Error(IncompatibleVersion)` and close the connection.
+- **Hello:** `protocol_version`, `DeviceInfo { id, name, kind, os, app_version }`. On a version mismatch, send `Error(IncompatibleVersion)` and close the connection. `id` must equal the certificate's device id. The receiver cuts `name` to 64 characters and `app_version` to 32, and removes control and invisible formatting characters.
 - **Offer:** `transfer_id` (16 random bytes) and a payload:
   - `Text { text }`, or
   - `Files { entries, total_bytes }`. Each `OfferEntry` has `file_id: u32`, `rel_path` (always `/`-separated), `kind` (File/Dir), `size`, `modified_unix_ms`, `mime`, `chunk_size`.
-- **Accept:** the list of files wanted. Each comes with `have: Vec<ChunkRange>`, the chunks the receiver already holds (resume). Files missing from the list are skipped.
+- **Accept:** the list of files wanted, each at most once. Each comes with `have: Vec<ChunkRange>`, the chunks the receiver already holds (resume), sorted and not overlapping. Files missing from the list are skipped.
 - **ChunkHeader** (on data streams): `transfer_id`, `file_id`, `index: u64`, `len: u32`, `hash: [u8; 32]` (the chunk's BLAKE3).
 
 ---
@@ -158,8 +176,12 @@ The real structs are in `crates/onedrop-proto/src/messages.rs`. Key fields:
 Sender (client)                               Receiver (server)
    │  QUIC connect (ALPN onedrop/1, mTLS, fingerprint pin)
    │  open the control stream
-   │── Hello ─────────────────────────────────────►│
-   │◄──────────────────────────────────────── Hello│
+   │── Hello, PairCommit ─────────────────────────►│
+   │◄─────────────────────────── Hello, PairNonce │  only after it has the commitment
+   │── PairReveal ────────────────────────────────►│  must match the commitment
+   │     both sides now show the same 6-digit code │
+   │  first time to this device: the sender's user │
+   │  checks the code; nothing is sent until then  │
    │── Offer ─────────────────────────────────────►│  UI: Accept / Decline
    │◄────────────────────────── Accept{have ranges}│
    │══ data streams: ChunkHeader + bytes ═════════►│  hash check → pwrite → journal
@@ -172,12 +194,14 @@ Sender (client)                               Receiver (server)
 
 For **text**: `Offer(Text)` → `Accept` (empty list) → `TransferDone`.
 
+**Checking the code.** The receiver shows the code from the moment the connection is up. Before sending to a device for the first time, the sender's app shows its code and asks "Same code?", and the `Offer` leaves only after a yes. Then neither the file names nor the content reach a device that is not the one the user meant. Devices checked this way, or trusted, or reached with a fingerprint from a QR link or typed in, are not asked again. The command line asks unless it gets `--fp` or `--yes`.
+
 ### 6.1 Chunks
 
 - `chunk_count = ceil(size / chunk_size)`. An empty file (size 0) has 0 chunks.
 - Chunk `i` starts at offset `i * chunk_size`; the last chunk may be shorter.
 - The sender puts every missing chunk in one queue. Each data stream takes the next chunk from the queue. This way small files flow one after another on the same stream, with no per-file handshake.
-- The receiver accepts chunks in any order and writes each one straight at its offset (the file is preallocated).
+- The receiver accepts chunks in any order and writes each one straight at its offset.
 
 ### 6.2 Integrity
 
@@ -204,6 +228,7 @@ For **text**: `Offer(Text)` → `Accept` (empty list) → `TransferDone`.
   ```
 - A record is appended **after** the chunk's bytes are written to disk, without fsync. On resume, the receiver re-reads and re-hashes every claimed chunk and keeps only those that match. So even after a crash, bad data is never treated as "complete".
 - On a new `Offer`, if the resume key is found in a journal, the completed ranges go into `Accept.have`.
+- Partial files nobody resumed for 7 days are deleted.
 - On the wire, the bitmap is sent as a list of `ChunkRange { start, end }` (end exclusive) to keep it compact.
 
 ---
@@ -216,11 +241,18 @@ Never trust `rel_path`. Every component goes through these rules:
 - Reject control characters (`0x00–0x1F`, `0x7F` and so on).
 - Replace characters that are invalid on Windows, `< > : " | ? *`, with `_`.
 - Strip trailing `.` and spaces.
-- Prefix Windows reserved names (`CON`, `PRN`, `AUX`, `NUL`, `COM1–9`, `LPT1–9`, also with an extension) with `_`.
+- Normalize to Unicode NFC and drop invisible formatting characters, such as the bidi override that shows `Invoice‮fdp.exe` as `Invoiceexe.pdf`.
+- Prefix Windows reserved names (`CON`, `PRN`, `AUX`, `NUL`, `CONIN$`, `CONOUT$`, `COM1–9`, `LPT1–9`, also `COM¹²³`/`LPT¹²³` and with an extension) with `_`.
 - At most 255 bytes per component and 64 components per path.
+- No two entries of one offer may have the same path. Paths that differ only in case (`a.txt`, `A.txt`) are allowed; on a folder that ignores case the second one is saved with a number, like any other name that is taken.
 - The final path must stay inside the save folder.
 
 Code: `onedrop_proto::path::sanitize_rel_path`.
+
+Where things are saved:
+- Each top-level folder of an offer is saved into a **new** folder: `Photos`, or `Photos (1)` if that name is taken. A sender can never add files to a folder that already existed. A note in `.onedrop-partial` lets an interrupted transfer of the same content from the same device resume into the folder it started. The note also records which folder it was (its file system identity), so a folder deleted and made again by someone else is not reused.
+- A file never replaces an existing one: `photo.jpg` becomes `photo (1).jpg`.
+- Received files are marked as downloaded (`com.apple.quarantine` on macOS, a `Zone.Identifier` stream on Windows), so the system checks them before they run.
 
 ---
 

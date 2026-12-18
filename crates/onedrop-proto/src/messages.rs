@@ -7,10 +7,11 @@ use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::MAX_INLINE_TEXT;
-use crate::chunk::{ChunkRange, is_valid_chunk_size};
+use crate::chunk::{ChunkRange, chunk_count, is_valid_chunk_size};
 use crate::ids::{DeviceId, Fingerprint, TransferId};
 use crate::path::{PathError, sanitize_rel_path};
+use crate::text::{MAX_NAME_CHARS, MAX_VERSION_CHARS, clean_label};
+use crate::{MAX_CHUNKS_PER_OFFER, MAX_INLINE_TEXT, MAX_MIME_LEN, MAX_OFFER_ENTRIES};
 
 /// What kind of device a peer is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -40,6 +41,18 @@ pub struct DeviceInfo {
     pub kind: DeviceKind,
     pub os: Os,
     pub app_version: String,
+}
+
+impl DeviceInfo {
+    /// Makes a peer's self-description safe to show: the name and version
+    /// lose control and invisible characters and are cut to a sane length.
+    pub fn sanitize(&mut self) {
+        self.name = clean_label(&self.name, MAX_NAME_CHARS);
+        if self.name.is_empty() {
+            self.name = "Unnamed device".into();
+        }
+        self.app_version = clean_label(&self.app_version, MAX_VERSION_CHARS);
+    }
 }
 
 /// First message on the control stream, sent by both sides.
@@ -186,6 +199,14 @@ pub enum Control {
     FileResult(FileResult),
     TransferDone(TransferId),
     Error(ErrorMsg),
+    /// Sender → receiver, right after `Hello`: the commitment to the
+    /// sender's pairing nonce. See [`crate::sas`].
+    PairCommit([u8; 32]),
+    /// Receiver → sender, after its `Hello`: the receiver's pairing nonce.
+    PairNonce([u8; 32]),
+    /// Sender → receiver: the sender's pairing nonce, which must match the
+    /// commitment.
+    PairReveal([u8; 32]),
 }
 
 /// Precedes every chunk's bytes on a data stream.
@@ -227,6 +248,14 @@ pub enum OfferError {
     TotalMismatch,
     #[error("file_id {file_id} has an unsafe path: {source}")]
     BadPath { file_id: u32, source: PathError },
+    #[error("offer lists more than {max} entries")]
+    TooManyEntries { max: usize },
+    #[error("file_id {0} is too large")]
+    FileTooLarge(u32),
+    #[error("offer has more chunks than one transfer allows")]
+    TooManyChunks,
+    #[error("file_id {0} has an overlong MIME type")]
+    BadMime(u32),
 }
 
 impl Offer {
@@ -248,16 +277,28 @@ impl Offer {
                 if entries.is_empty() {
                     return Err(OfferError::Empty);
                 }
+                if entries.len() > MAX_OFFER_ENTRIES {
+                    return Err(OfferError::TooManyEntries {
+                        max: MAX_OFFER_ENTRIES,
+                    });
+                }
                 let mut seen = HashSet::with_capacity(entries.len());
                 let mut sum: u64 = 0;
+                let mut chunks: u64 = 0;
                 for e in entries {
                     if !seen.insert(e.file_id) {
                         return Err(OfferError::DuplicateFileId(e.file_id));
                     }
+                    // Entries that end up on the same name (`A.txt` and
+                    // `a.txt` on a disk that ignores case) are allowed: the
+                    // receiver saves the later one under a numbered name.
                     sanitize_rel_path(&e.rel_path).map_err(|source| OfferError::BadPath {
                         file_id: e.file_id,
                         source,
                     })?;
+                    if e.mime.as_ref().is_some_and(|m| m.len() > MAX_MIME_LEN) {
+                        return Err(OfferError::BadMime(e.file_id));
+                    }
                     match e.kind {
                         EntryKind::Dir => {
                             if e.size != 0 {
@@ -270,6 +311,14 @@ impl Offer {
                                     file_id: e.file_id,
                                     chunk_size: e.chunk_size,
                                 });
+                            }
+                            let count = chunk_count(e.size, e.chunk_size);
+                            if count > MAX_CHUNKS_PER_OFFER {
+                                return Err(OfferError::FileTooLarge(e.file_id));
+                            }
+                            chunks += count;
+                            if chunks > MAX_CHUNKS_PER_OFFER {
+                                return Err(OfferError::TooManyChunks);
                             }
                             sum = sum.checked_add(e.size).ok_or(OfferError::TotalMismatch)?;
                         }
@@ -384,7 +433,56 @@ mod tests {
                 total_bytes: 0,
             },
         };
-        assert_eq!(overflow.validate(), Err(OfferError::TotalMismatch));
+        // Per-file limits keep the sum far from overflowing.
+        assert_eq!(overflow.validate(), Err(OfferError::FileTooLarge(1)));
+
+        let mut huge = file(1, "a", u64::MAX / 2);
+        huge.chunk_size = crate::MIN_CHUNK_SIZE;
+        assert_eq!(
+            files(vec![huge]).validate(),
+            Err(OfferError::FileTooLarge(1))
+        );
+
+        // Case-only twins are fine; the receiver numbers the later one.
+        let same = files(vec![file(1, "Photo.JPG", 1), file(2, "photo.jpg", 1)]);
+        assert_eq!(same.validate(), Ok(()));
+
+        let big = 4 * (crate::DEFAULT_CHUNK_SIZE as u64) * MAX_CHUNKS_PER_OFFER / 6;
+        let two = files(vec![file(1, "a", big), file(2, "b", big)]);
+        assert_eq!(two.validate(), Err(OfferError::TooManyChunks));
+
+        let mut odd_mime = file(1, "a", 1);
+        odd_mime.mime = Some("x".repeat(MAX_MIME_LEN + 1));
+        assert_eq!(
+            files(vec![odd_mime]).validate(),
+            Err(OfferError::BadMime(1))
+        );
+
+        let many: Vec<OfferEntry> = (0..=MAX_OFFER_ENTRIES as u32)
+            .map(|i| file(i, &format!("f{i}"), 0))
+            .collect();
+        assert!(matches!(
+            files(many).validate(),
+            Err(OfferError::TooManyEntries { .. })
+        ));
+    }
+
+    #[test]
+    fn device_info_is_cleaned() {
+        let mut d = DeviceInfo {
+            id: DeviceId([1; 16]),
+            name: format!("Evil\u{202E}\n{}", "x".repeat(10_000)),
+            kind: DeviceKind::Desktop,
+            os: Os::MacOs,
+            app_version: "9".repeat(1000),
+        };
+        d.sanitize();
+        assert!(d.name.starts_with("Evil x"));
+        assert_eq!(d.name.chars().count(), crate::text::MAX_NAME_CHARS);
+        assert_eq!(d.app_version.len(), crate::text::MAX_VERSION_CHARS);
+        d.name = "\u{200B}".into();
+        d.sanitize();
+        assert_eq!(d.name, "Unnamed device");
     }
 
     /// Variant indexes are the wire format. If this test fails, a variant was
@@ -411,6 +509,9 @@ mod tests {
             })),
             9
         );
+        assert_eq!(tag(&Control::PairCommit([0; 32])), 12);
+        assert_eq!(tag(&Control::PairNonce([0; 32])), 13);
+        assert_eq!(tag(&Control::PairReveal([0; 32])), 14);
     }
 
     #[test]

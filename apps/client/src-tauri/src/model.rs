@@ -15,6 +15,18 @@ pub struct Snapshot {
     /// Newest first: live transfers and history together.
     pub items: Vec<Item>,
     pub network: NetworkView,
+    /// Devices connecting to this one right now that may ask the user to
+    /// compare the code first.
+    pub pairing: Vec<PairingView>,
+}
+
+/// A device connecting to this one whose user may be comparing the code.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PairingView {
+    pub peer_id: String,
+    pub peer_name: String,
+    pub code: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -40,6 +52,7 @@ pub struct SettingsView {
     pub auto_accept: bool,
     pub save_dir: String,
     pub trusted: Vec<TrustedDevice>,
+    pub check_updates: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -53,6 +66,8 @@ pub struct PeerView {
     pub trusted: bool,
     /// Added by IP address rather than found on the network.
     pub manual: bool,
+    /// Not trusted, yet named like a trusted device.
+    pub name_clash: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -80,6 +95,11 @@ pub struct Settings {
     /// `None` uses Downloads/One Drop.
     pub save_dir: Option<PathBuf>,
     pub trusted: Vec<TrustedDevice>,
+    /// Desktop only: look for a new version on GitHub now and then.
+    pub check_updates: bool,
+    /// Ids of devices whose code the user compared when sending to them, so
+    /// later sends need not ask again.
+    pub verified: Vec<String>,
 }
 
 impl Default for Settings {
@@ -91,6 +111,8 @@ impl Default for Settings {
             auto_accept: true,
             save_dir: None,
             trusted: Vec::new(),
+            check_updates: true,
+            verified: Vec::new(),
         }
     }
 }
@@ -215,4 +237,17 @@ pub struct Item {
     /// Incoming: the saved file, or the top folder, to open.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub location: Option<PathBuf>,
+    /// Incoming, while deciding: the start of the sender's fingerprint.
+    #[serde(default)]
+    pub peer_fingerprint: Option<String>,
+    /// Incoming: the sender is a trusted device.
+    #[serde(default)]
+    pub peer_trusted: bool,
+    /// Incoming: the sender is not trusted but has a trusted device's name.
+    #[serde(default)]
+    pub name_clash: bool,
+    /// Outgoing: waiting for this user to check that the other screen
+    /// shows `code`.
+    #[serde(default)]
+    pub confirm: bool,
 }

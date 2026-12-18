@@ -3,7 +3,7 @@ import type { Ctx } from './App';
 import { api } from './api';
 import { Icon } from './icons';
 import { label, sizeLabel } from './format';
-import type { Item, PairInfo, Peer } from './types';
+import type { Item, PairInfo, Pairing, Peer } from './types';
 
 /** A modal: a centred card on desktop, a bottom sheet on phones. Escape or
  *  a click outside closes it. It animates out first; `close` runs after.
@@ -80,6 +80,17 @@ export function OfferDialog({ ctx, item, close }: { ctx: Ctx; item: Item; close:
         return (
           <>
       <h2>{item.peerName} wants to send you</h2>
+      {item.nameClash ? (
+        <div className="clash" role="alert">
+          This is not the {item.peerName} you trust. It is a new device using the same name. Only accept if you
+          expected it.
+        </div>
+      ) : (
+        <div className="sender-id">
+          <span className={'trust' + (item.peerTrusted ? ' yes' : '')}>{item.peerTrusted ? 'Trusted' : 'New device'}</span>
+          {item.peerFingerprint && <span className="mono subtle">{item.peerFingerprint}</span>}
+        </div>
+      )}
       <div className="offer-what">
         <span className="tile">
           <Icon name={icon} />
@@ -97,10 +108,12 @@ export function OfferDialog({ ctx, item, close }: { ctx: Ctx; item: Item; close:
           <div className="code">{item.code}</div>
         </div>
       )}
-      <label className="choice" style={{ color: 'var(--text2)' }}>
-        <input type="checkbox" checked={trust} onChange={() => setTrust(!trust)} />
-        Always accept from {item.peerName}
-      </label>
+      {!item.nameClash && !item.peerTrusted && (
+        <label className="choice" style={{ color: 'var(--text2)' }}>
+          <input type="checkbox" checked={trust} onChange={() => setTrust(!trust)} />
+          Always accept from {item.peerName}
+        </label>
+      )}
       <div className="two">
         <button className="btn" style={{ borderColor: 'var(--line-strong)' }} onClick={() => answer(false)}>
           Decline
@@ -115,6 +128,74 @@ export function OfferDialog({ ctx, item, close }: { ctx: Ctx; item: Item; close:
           </>
         );
       }}
+    </Dialog>
+  );
+}
+
+/** Before anything goes to a device not checked before: the user compares
+ *  the code on both screens. */
+export function ConfirmDialog({ ctx, item, close }: { ctx: Ctx; item: Item; close: () => void }) {
+  const [answered, setAnswered] = useState(false);
+  const answeredRef = useRef(false);
+  // Closing it without an answer (Escape, a click outside) stops the send:
+  // the question cannot be left open behind the window.
+  const closeAndStop = () => {
+    if (!answeredRef.current) api.confirmCode(item.id, false).catch(() => {});
+    close();
+  };
+  return (
+    <Dialog title="Check the code" close={closeAndStop} gone={!answered && !item.confirm}>
+      {(dismiss) => {
+        const answer = (ok: boolean) => {
+          answeredRef.current = true;
+          setAnswered(true);
+          ctx.run(api.confirmCode(item.id, ok));
+          dismiss();
+        };
+        return (
+          <>
+      <h2>Is this {item.peerName}?</h2>
+      <p className="muted">
+        {item.peerName} shows a code now. Send only if it is the same as this one. You check each device once.
+      </p>
+      {item.code && (
+        <div className="code-box">
+          <div className="hint">Code for {item.peerName}</div>
+          <div className="code">{item.code}</div>
+        </div>
+      )}
+      <div className="two">
+        <button className="btn" style={{ borderColor: 'var(--line-strong)' }} onClick={() => answer(false)}>
+          It’s different
+        </button>
+        <button className="btn primary" onClick={() => answer(true)}>
+          Same code, send
+        </button>
+      </div>
+          </>
+        );
+      }}
+    </Dialog>
+  );
+}
+
+/** Someone is sending to this device and comparing codes first. */
+export function PairingDialog({ pairing, gone, close }: { pairing: Pairing; gone: boolean; close: () => void }) {
+  return (
+    <Dialog title="Connecting" close={close} gone={gone}>
+      {(dismiss) => (
+        <>
+      <h2>{pairing.peerName} is connecting</h2>
+      <p className="muted">Their screen shows a code. It must be the same as this one before they send.</p>
+      <div className="code-box">
+        <div className="hint">Code for {pairing.peerName}</div>
+        <div className="code">{pairing.code}</div>
+      </div>
+      <button className="btn" onClick={dismiss}>
+        OK
+      </button>
+        </>
+      )}
     </Dialog>
   );
 }

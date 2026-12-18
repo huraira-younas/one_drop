@@ -48,7 +48,9 @@ pub async fn get_state(engine: Eng<'_>) -> Res<Snapshot> {
 #[tauri::command]
 pub async fn send_paths(engine: Eng<'_>, peer_id: String, paths: Vec<String>) -> Res<String> {
     let paths = paths.into_iter().map(PathBuf::from).collect();
-    engine.send_to(&peer_id, Outgoing::Paths(paths)).map_err(msg)
+    engine
+        .send_to(&peer_id, Outgoing::Paths(paths))
+        .map_err(msg)
 }
 
 /// Opens the system picker, then sends what was picked. `None` if the user
@@ -76,7 +78,10 @@ pub async fn pick_and_send(
     let Some(picked) = picked else {
         return Ok(None);
     };
-    let paths: Vec<PathBuf> = picked.into_iter().filter_map(|p| p.into_path().ok()).collect();
+    let paths: Vec<PathBuf> = picked
+        .into_iter()
+        .filter_map(|p| p.into_path().ok())
+        .collect();
     if paths.is_empty() {
         // Android hands out content:// links, which are not files yet.
         return Err("One Drop cannot read these files on this device yet.".into());
@@ -124,12 +129,20 @@ pub async fn clear_history(engine: Eng<'_>) -> Res<()> {
     Ok(())
 }
 
+/// Opens a transfer's file or folder. Received files that could run code
+/// are shown in their folder instead, so one click never runs something a
+/// stranger sent. Returns false when it did that.
 #[tauri::command]
-pub async fn open_item(app: AppHandle, engine: Eng<'_>, id: String) -> Res<()> {
+pub async fn open_item(app: AppHandle, engine: Eng<'_>, id: String) -> Res<bool> {
     let path = engine.item_path(&id).map_err(msg)?;
+    if engine.is_incoming(&id) && crate::engine::runs_code(&path) {
+        app.opener().reveal_item_in_dir(path).map_err(msg)?;
+        return Ok(false);
+    }
     app.opener()
         .open_path(path.to_string_lossy(), None::<&str>)
-        .map_err(msg)
+        .map_err(msg)?;
+    Ok(true)
 }
 
 #[tauri::command]
@@ -162,6 +175,19 @@ pub async fn set_visibility(engine: Eng<'_>, visibility: Visibility) -> Res<()> 
     Ok(())
 }
 
+/// The user compared the verification code before a send: `ok` when the
+/// other screen shows the same one.
+#[tauri::command]
+pub async fn confirm_code(engine: Eng<'_>, id: String, ok: bool) -> Res<()> {
+    engine.confirm_code(&id, ok).map_err(msg)
+}
+
+#[tauri::command]
+pub async fn set_check_updates(engine: Eng<'_>, on: bool) -> Res<()> {
+    engine.set_check_updates(on);
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn set_auto_accept(engine: Eng<'_>, on: bool) -> Res<()> {
     engine.set_auto_accept(on);
@@ -172,10 +198,11 @@ pub async fn set_auto_accept(engine: Eng<'_>, on: bool) -> Res<()> {
 /// picker.
 #[tauri::command]
 pub async fn choose_save_dir(app: AppHandle, engine: Eng<'_>) -> Res<bool> {
-    let picked =
-        tauri::async_runtime::spawn_blocking(move || pick_folder(&app, "Where should received files go?"))
-            .await
-            .map_err(msg)??;
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        pick_folder(&app, "Where should received files go?")
+    })
+    .await
+    .map_err(msg)??;
     let Some(dir) = picked.and_then(|p| p.into_path().ok()) else {
         return Ok(false);
     };

@@ -454,6 +454,14 @@ h2 {
   font-weight: 500;
 }
 
+.link.inline {
+  height: auto;
+  padding: 0;
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
 .tile {
   width: 44px;
   height: 44px;
@@ -562,6 +570,41 @@ h2 {
   background: var(--warn-btn);
   color: var(--warn-btn-text);
   font-weight: 600;
+}
+
+/* A new version is out (desktop). */
+.net-banner.update {
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+}
+
+.net-banner.update .tile {
+  background: var(--accent-soft);
+  color: var(--hi);
+}
+
+.net-banner.update .net-text p {
+  color: var(--muted);
+}
+
+.net-banner.update .btn.primary {
+  background: var(--accent);
+  color: #fff;
+}
+
+.net-banner.update .btn.ghost {
+  background: none;
+  color: var(--muted);
+}
+
+.update-actions {
+  display: flex;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.update-bar {
+  margin-top: 10px;
 }
 
 .row-head {
@@ -1200,6 +1243,30 @@ textarea.input {
 .offer-what .tile {
   background: var(--warn-icon-bg);
   color: var(--warn-text);
+}
+
+.sender-id {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  margin-top: -6px;
+  font-size: 12px;
+}
+
+.sender-id .mono {
+  font-family: var(--mono);
+  letter-spacing: 0.04em;
+}
+
+.clash {
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--warn-line);
+  background: var(--warn-bg);
+  color: var(--warn-text);
+  font-size: 13px;
+  line-height: 1.45;
 }
 
 .code-box {
