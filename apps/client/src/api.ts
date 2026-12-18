@@ -354,7 +354,13 @@ class RustFile implements FileSource {
 async function pathsToBrowsers(ids: string[], paths: string[]): Promise<SendResult[]> {
   if (!ids.length) return [];
   if (!paths.length) return ids.map((peerId) => ({ peerId, error: 'Send to browsers on their own: pick the files again for them.' }));
-  const list = await tauriInvoke<{ handle: number; relPath: string; size: number }[]>('web_sources', { paths });
+  let list: { handle: number; relPath: string; size: number }[];
+  try {
+    list = await tauriInvoke('web_sources', { paths });
+  } catch (e) {
+    // The apps may have started already: report this for browsers only.
+    return ids.map((peerId) => ({ peerId, error: errText(e) }));
+  }
   if (!list.length) return ids.map((peerId) => ({ peerId, error: 'There are no files in that folder.' }));
   const files = list.map((f) => ({ file: new RustFile(f.handle, f.relPath.split('/').pop()!, f.size), path: f.relPath }));
   // The files are forgotten once every send of them is over.

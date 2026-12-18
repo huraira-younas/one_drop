@@ -88,11 +88,11 @@ Announce {
 }
 ```
 
-- **Answering:** a visible device listens on UDP port `47821` and answers each query with `Here`. A hidden device does not answer. It answers only queries that are at least 512 bytes long (an answer is always shorter, so nobody can use it to make traffic larger), only askers on local addresses (private, link-local or `100.64.0.0/10`), and at most 50 answers a second. When it hides or quits, it sends `Bye` to whoever asked in the last 30 s.
+- **Answering:** a visible device listens on UDP port `47821` and answers each query with `Here`. A hidden device does not answer. It answers only queries that are at least 512 bytes long (an answer is always shorter, so nobody can use it to make traffic larger), only askers on one of its own IPv4 networks (or itself), at most 4 answers a second to each asker (bursts of 8) and 50 a second in all. When it hides or quits, it sends `Bye` to whoever asked in the last 30 s.
 - **Asking:** a browsing device sends `Query` from a port of its own:
-  - every 5 s by broadcast on each of its private IPv4 networks (up to 4; not on iPhones, where broadcast needs Apple's multicast entitlement) and by unicast to the devices it already found,
+  - every 5 s by broadcast on each of its private IPv4 networks that are up (up to 4, the one with the default route first, so adapters for VMs or WSL do not crowd out the Wi‑Fi; not on iPhones, where broadcast needs Apple's multicast entitlement) and by unicast to port `47821` of every address the devices it found answered from,
   - at start, after 10 s, then every 60 s by unicast to every other address of its /24 (of its own network if that is smaller), for networks that drop broadcast too.
-- **Using answers:** the address is where the answer came from, with the announced port. `device.id` must match the fingerprint. A device that does not answer for 16 s is removed, and a `Bye` counts only if it comes from the address the device answered from. Devices found by mDNS and by the beacon are merged by id; a device is removed only when neither sees it.
+- **Using answers:** only answers from port `47821` of an address on one of the asker's own networks count. The device's address is where the answer came from, with the announced port. `device.id` must match the fingerprint, and once a device is known, an answer for it with another fingerprint is ignored (the id is made from the fingerprint, so it never changes). A device can answer from several addresses (two networks); each address is dropped on its own after 16 s without an answer from it, a `Bye` removes only the address it came from, and the device is removed when it has none left. So a forged answer can add a wrong address, but cannot remove the right one. Devices found by mDNS and by the beacon are merged by id; a device is removed only when neither sees it. If mDNS cannot start, the beacon still runs, and the other way round.
 
 ### 3.3 Manual fallback
 

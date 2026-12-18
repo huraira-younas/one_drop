@@ -391,6 +391,7 @@ export class WebEngine {
       if (o.link === link && ['connecting', 'asking', 'active', 'paused'].includes(o.item.status)) {
         this.fail(o.item, 'The connection dropped. Send it again.');
         o.wake?.();
+        o.confirmed?.(false);
         o.answered?.(false);
       }
     }
@@ -498,7 +499,11 @@ export class WebEngine {
         link.send({ t: 'check' });
         const ok = await new Promise<boolean>((done) => (o.confirmed = done));
         item.confirm = false;
-        if (!ok) return this.setStatus(item, 'cancelled');
+        if (!ok) {
+          // Cancelled, or the link dropped (then it already failed).
+          if ((item.status as Status) !== 'failed') this.setStatus(item, 'cancelled');
+          return;
+        }
         this.checked.add(remote);
       }
       item.code = null;

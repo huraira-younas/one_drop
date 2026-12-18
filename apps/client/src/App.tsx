@@ -254,18 +254,19 @@ export function App() {
     if (loaded) hideSplash();
   }, [loaded]);
 
-  // The picked devices that are still around, falling back to the first
-  // one found.
+  // The picked devices that are still around. Until the user picks one,
+  // the first device found; once they have, never another one in place of
+  // devices that left.
   const peers = snap?.peers ?? [];
   const picked = selIds.map((id) => peers.find((p) => p.id === id)).filter((p): p is Peer => !!p);
-  const sels = picked.length ? picked : peers.slice(0, 1);
+  const sels = selIds.length ? picked : peers.slice(0, 1);
   const sel = sels[0] ?? null;
   const toggle = useCallback(
     (id: string) =>
       setSelIds((ids) => {
         // Start from what is shown as picked (maybe the first device).
         const now = ids.filter((x) => peers.some((p) => p.id === x));
-        const base = now.length ? now : peers.slice(0, 1).map((p) => p.id);
+        const base = ids.length ? now : peers.slice(0, 1).map((p) => p.id);
         if (!base.includes(id)) return [...base, id];
         // At least one stays picked.
         return base.length > 1 ? base.filter((x) => x !== id) : base;

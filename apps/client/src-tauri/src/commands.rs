@@ -12,6 +12,7 @@ use tauri_plugin_opener::OpenerExt;
 
 use crate::engine::{Engine, Outgoing, PairInfo, SendStart};
 use crate::model::{Appearance, Snapshot, Visibility};
+use crate::websave::WebSources;
 
 type Res<T> = Result<T, String>;
 type Eng<'a> = State<'a, Arc<Engine>>;
@@ -101,7 +102,13 @@ pub async fn get_state(engine: Eng<'_>) -> Res<Snapshot> {
 }
 
 #[tauri::command]
-pub async fn send_paths(engine: Eng<'_>, peer_id: String, paths: Vec<String>) -> Res<String> {
+pub async fn send_paths(
+    engine: Eng<'_>,
+    chosen: State<'_, WebSources>,
+    peer_id: String,
+    paths: Vec<String>,
+) -> Res<String> {
+    chosen.check_chosen(&paths)?;
     let paths = paths.into_iter().map(PathBuf::from).collect();
     engine
         .send_to(&peer_id, Outgoing::Paths(paths))
@@ -114,13 +121,18 @@ pub async fn send_paths(engine: Eng<'_>, peer_id: String, paths: Vec<String>) ->
 pub async fn pick_and_send(
     app: AppHandle,
     engine: Eng<'_>,
+    chosen: State<'_, WebSources>,
     peer_ids: Vec<String>,
     folder: bool,
 ) -> Res<Option<Sent>> {
     let picked = tauri::async_runtime::spawn_blocking(move || pick(&app, folder))
         .await
         .map_err(msg)??;
-    Ok(picked.map(|what| Sent::new(engine.send_to_each(&peer_ids, &what), &what)))
+    Ok(picked.map(|what| {
+        let sent = Sent::new(engine.send_to_each(&peer_ids, &what), &what);
+        chosen.choose(sent.paths.iter().cloned());
+        sent
+    }))
 }
 
 /// Android's picker hands out content:// links, not paths; the Android side
@@ -156,9 +168,16 @@ fn pick(app: &AppHandle, folder: bool) -> Res<Option<Outgoing>> {
 
 /// Sends what another app shared with One Drop to a device.
 #[tauri::command]
-pub async fn send_shared(engine: Eng<'_>, peer_ids: Vec<String>, id: u32) -> Res<Sent> {
+pub async fn send_shared(
+    engine: Eng<'_>,
+    chosen: State<'_, WebSources>,
+    peer_ids: Vec<String>,
+    id: u32,
+) -> Res<Sent> {
     let (results, what) = engine.send_shared(&peer_ids, id).map_err(msg)?;
-    Ok(Sent::new(results, &what))
+    let sent = Sent::new(results, &what);
+    chosen.choose(sent.paths.iter().cloned());
+    Ok(sent)
 }
 
 #[tauri::command]

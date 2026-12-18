@@ -3,7 +3,7 @@
 //! pieces; `onedrop_core::webinbox` writes them into the save folder with
 //! the same rules as files from another app.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -176,6 +176,11 @@ pub async fn web_reveal(app: AppHandle, saves: State<'_, WebSaves>, path: String
 /// Files the app sends to browsers. The browser engine in the web view
 /// streams them over WebRTC and reads them here, piece by piece, by handle;
 /// only files listed through [`web_sources`] can be read.
+///
+/// Only paths the user chose can be listed, or sent by path at all: picked
+/// in the system picker, dropped on the window, or shared with One Drop.
+/// The web view cannot name any other file, so a script that went wrong in
+/// it could not read or send the rest of the disk.
 #[derive(Default)]
 pub struct WebSources(Mutex<Sources>);
 
@@ -183,6 +188,46 @@ pub struct WebSources(Mutex<Sources>);
 struct Sources {
     next: u32,
     files: HashMap<u32, (PathBuf, u64)>,
+    /// Paths the user chose, as the UI was given them, oldest first.
+    chosen: HashSet<String>,
+    chosen_order: VecDeque<String>,
+}
+
+/// Chosen paths remembered; older ones must be chosen again.
+const MAX_CHOSEN: usize = 20_000;
+
+impl WebSources {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Sources> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Records paths the user chose, so the UI may send them.
+    pub fn choose(&self, paths: impl IntoIterator<Item = String>) {
+        let mut s = self.lock();
+        for path in paths {
+            if s.chosen.insert(path.clone()) {
+                s.chosen_order.push_back(path);
+            }
+        }
+        while s.chosen_order.len() > MAX_CHOSEN {
+            if let Some(old) = s.chosen_order.pop_front() {
+                s.chosen.remove(&old);
+            }
+        }
+    }
+
+    /// Fails unless the user chose every one of `paths`.
+    pub fn check_chosen(&self, paths: &[String]) -> Res<()> {
+        let s = self.lock();
+        if paths.iter().all(|p| s.chosen.contains(p)) {
+            Ok(())
+        } else {
+            Err(
+                "One Drop sends only files you picked, dropped or shared. Choose them again."
+                    .into(),
+            )
+        }
+    }
 }
 
 /// Plenty for many sends of large folders in one run of the app.
@@ -207,6 +252,7 @@ pub async fn web_sources(
     sources: State<'_, WebSources>,
     paths: Vec<String>,
 ) -> Res<Vec<WebSource>> {
+    sources.check_chosen(&paths)?;
     let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
     let listed =
         tauri::async_runtime::spawn_blocking(move || onedrop_core::send::list_files(&paths))

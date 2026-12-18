@@ -60,6 +60,16 @@ export function Nearby({ ctx }: { ctx: Ctx }) {
       if (sent) ctx.flash(sentLine(sent, peers));
     });
   };
+  const sendTo = (
+    <div className="send-to" role="group" aria-label="Devices to send to">
+      <span className="small subtle">Send to</span>
+      {peers.map((p) => (
+        <button key={p.id} className="chip sm" aria-pressed={picked(p)} onClick={() => ctx.toggle(p.id)}>
+          {p.name}
+        </button>
+      ))}
+    </div>
+  );
   const newOnes = sels.filter((p) => !p.trusted).length;
   const clash = sels.find((p) => p.nameClash);
 
@@ -246,16 +256,7 @@ export function Nearby({ ctx }: { ctx: Ctx }) {
                   anything is sent.
                 </div>
               )}
-              {peers.length > 1 && (
-                <div className="send-to" role="group" aria-label="Devices to send to">
-                  <span className="small subtle">Send to</span>
-                  {peers.map((p) => (
-                    <button key={p.id} className="chip sm" aria-pressed={picked(p)} onClick={() => ctx.toggle(p.id)}>
-                      {p.name}
-                    </button>
-                  ))}
-                </div>
-              )}
+              {peers.length > 1 && sendTo}
               <button className="dropzone" onClick={() => pickFiles(false)}>
                 <strong>{phone ? 'Choose files to send' : 'Drop files or folders here'}</strong>
                 <span className="small muted">{phone ? 'Any type, any size' : 'or click to choose · any type, any size'}</span>
@@ -281,6 +282,7 @@ export function Nearby({ ctx }: { ctx: Ctx }) {
                 Devices with One Drop open on this Wi‑Fi show up on the radar. Pick one to send files, folders or
                 text.
               </p>
+              {peers.length > 0 && sendTo}
             </>
           )}
         </section>

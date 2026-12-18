@@ -216,8 +216,9 @@ export function ShareDialog({ ctx, shared, close }: { ctx: Ctx; shared: Shared; 
     });
   }, [ctx.snap.peers]);
   const here = (p: Peer) => ctx.snap.peers.some((q) => q.id === p.id);
-  // Starts with the devices picked on the radar; tap rows to change it.
-  const [chosen, setChosen] = useState<string[]>(() => ctx.sels.map((p) => p.id));
+  // Nothing is picked at first: the share came from outside One Drop (another
+  // app, a file manager, a command line), so the user picks every device.
+  const [chosen, setChosen] = useState<string[]>([]);
   const targets = rows.filter((p) => here(p) && chosen.includes(p.id));
   const flip = (id: string) => setChosen((c) => (c.includes(id) ? c.filter((x) => x !== id) : [...c, id]));
   return (

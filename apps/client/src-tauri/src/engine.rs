@@ -457,6 +457,17 @@ impl Engine {
                         }
                     }
                 }
+                // A device's fingerprint never changes (its id is made from
+                // it), so a record that names a listed device with another
+                // fingerprint is forged: keep the one already listed. Sends
+                // pin the fingerprint, so a forged one could only make them
+                // fail.
+                if let Some(known) = st.peers.get(&id).and_then(|p| p.fingerprint)
+                    && known != found.fingerprint
+                {
+                    tracing::warn!("ignoring a record for {id} with another fingerprint");
+                    return;
+                }
                 // A device we first reached by address is now discovered.
                 st.peers
                     .retain(|_, p| !(p.manual && p.info.id == found.device.id));
@@ -1681,7 +1692,10 @@ impl Engine {
         })?;
         let results = self.send_to_each(peer_ids, &what);
         // Kept while nothing started, so a failure leaves it to try again.
-        if peer_ids.is_empty() || results.iter().any(|(_, r)| r.is_ok()) {
+        // With no app picked it goes to browsers, which cannot take files a
+        // phone opened (they have no path): those stay too.
+        let to_browsers = peer_ids.is_empty() && !matches!(what, Outgoing::Open(_));
+        if to_browsers || results.iter().any(|(_, r)| r.is_ok()) {
             self.update(|st| {
                 if st.shared.as_ref().is_some_and(|(now, _)| *now == id) {
                     st.shared = None;

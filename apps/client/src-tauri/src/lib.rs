@@ -29,7 +29,10 @@ const MAX_ARG_PATHS: usize = 10_000;
 
 /// Files and folders named on a command line (`one-drop a.jpg b/`, or the
 /// Explorer menu): plain paths and `file://` URLs that exist, relative ones
-/// taken from `cwd`. Flags and other links are left out.
+/// taken from `cwd`. Flags and other links are left out, also ones without
+/// `//` such as `onedrop:x/../..`: on Windows a web page can start One Drop
+/// with one, and it must not turn into a path. A drive letter (`C:\`) is a
+/// path, not a scheme.
 #[cfg(desktop)]
 fn arg_paths<I, S>(args: I, cwd: &Path) -> Vec<PathBuf>
 where
@@ -42,10 +45,11 @@ where
             let text = arg.to_string_lossy();
             let path = if text.starts_with('-') {
                 return None;
-            } else if text.starts_with("file://") {
+            } else if let Some(scheme) = url_scheme(&text) {
+                if !scheme.eq_ignore_ascii_case("file") {
+                    return None;
+                }
                 tauri::Url::parse(&text).ok()?.to_file_path().ok()?
-            } else if text.contains("://") {
-                return None;
             } else {
                 cwd.join(arg)
             };
@@ -55,14 +59,40 @@ where
         .collect()
 }
 
+/// The scheme of `text` if it starts like a URL (`name:` with a name of two
+/// or more letters, digits, `+`, `-` or `.`, starting with a letter).
+#[cfg(desktop)]
+fn url_scheme(text: &str) -> Option<&str> {
+    let (scheme, _) = text.split_once(':')?;
+    let mut chars = scheme.chars();
+    let ok = scheme.len() >= 2
+        && chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
+    ok.then_some(scheme)
+}
+
+/// Paths opened with One Drop before its engine was running: another copy
+/// started by the Explorer menu can pass its paths while this one is still
+/// opening its window.
+#[cfg(desktop)]
+#[derive(Default)]
+struct EarlyPaths(std::sync::Mutex<Vec<PathBuf>>);
+
 /// Offers files opened with One Drop to send, and shows the window.
 #[cfg(desktop)]
-fn open_paths(app: &tauri::AppHandle, paths: Vec<PathBuf>) {
+fn open_paths(app: &tauri::AppHandle, mut paths: Vec<PathBuf>) {
     if paths.is_empty() {
         return;
     }
-    app.state::<std::sync::Arc<engine::Engine>>()
-        .share_paths(paths);
+    let Some(engine) = app.try_state::<std::sync::Arc<engine::Engine>>() else {
+        if let Some(early) = app.try_state::<EarlyPaths>() {
+            let mut early = early.0.lock().unwrap_or_else(|e| e.into_inner());
+            paths.truncate(MAX_ARG_PATHS.saturating_sub(early.len()));
+            early.append(&mut paths);
+        }
+        return;
+    };
+    engine.share_paths(paths);
     tray::show(app);
 }
 
@@ -142,14 +172,22 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .plugin(update::plugin())
         .manage(update::Found::default())
+        .manage(EarlyPaths::default())
         // Closing the window keeps One Drop receiving in the tray.
-        .on_window_event(|window, event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event
-                && window.try_state::<tray::Installed>().is_some()
+        .on_window_event(|window, event| match event {
+            tauri::WindowEvent::CloseRequested { api, .. }
+                if window.try_state::<tray::Installed>().is_some() =>
             {
                 api.prevent_close();
                 tray::hide(window);
             }
+            // Dropped paths are the user's choice: the UI may send them.
+            tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) => {
+                window
+                    .state::<websave::WebSources>()
+                    .choose(paths.iter().map(|p| p.to_string_lossy().into_owned()));
+            }
+            _ => {}
         });
 
     builder
@@ -162,8 +200,13 @@ pub fn run() {
             tray::install(app.handle());
             links(app);
             #[cfg(desktop)]
-            if let Ok(cwd) = std::env::current_dir() {
-                open_paths(app.handle(), arg_paths(std::env::args_os().skip(1), &cwd));
+            {
+                let mut paths = std::env::current_dir()
+                    .map(|cwd| arg_paths(std::env::args_os().skip(1), &cwd))
+                    .unwrap_or_default();
+                let early = app.state::<EarlyPaths>();
+                paths.append(&mut early.0.lock().unwrap_or_else(|e| e.into_inner()));
+                open_paths(app.handle(), paths);
             }
             #[cfg(windows)]
             if let Err(err) = explorer::register() {
@@ -262,6 +305,8 @@ mod tests {
                 "missing.txt",
                 "sub",
                 "onedrop://192.168.1.2:47820?fp=00",
+                "onedrop:x/../sub",
+                "ONEDROP:sub",
                 url.as_str(),
             ],
             &dir,
@@ -271,5 +316,16 @@ mod tests {
             vec![dir.join("a.txt"), dir.join("sub"), dir.join("a.txt")]
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn schemes_are_not_paths() {
+        assert_eq!(url_scheme("onedrop:x/../.."), Some("onedrop"));
+        assert_eq!(url_scheme("file:///tmp/a"), Some("file"));
+        assert_eq!(url_scheme(r"C:\Users\a.txt"), None);
+        assert_eq!(url_scheme("c:/Users/a.txt"), None);
+        assert_eq!(url_scheme("photo.jpg"), None);
+        assert_eq!(url_scheme("a b:c"), None);
+        assert_eq!(url_scheme("2x:y"), None);
     }
 }

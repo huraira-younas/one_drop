@@ -10,11 +10,14 @@
 //! Answers go back to the asker only.
 //!
 //! A query is padded to [`BEACON_QUERY_LEN`] bytes and an answer is never
-//! longer, answers are rate limited, and only askers on local addresses
-//! (private, link-local or shared) get one, so the beacon cannot be used to
-//! flood someone else. Addresses come from where an answer came from, and a
-//! send pins the fingerprint from the answer, so a forged answer can add a
-//! wrong address to a device but cannot make a send reach another device.
+//! longer, answers are rate limited for each asker and in all, and only
+//! askers on this device's own networks get one, so the beacon cannot be
+//! used to flood someone else. Only answers from the beacon port of a device
+//! on this device's networks are believed. Addresses come from where an
+//! answer came from, each one times out on its own, and a send pins the
+//! fingerprint from the answer, so a forged answer can add a wrong address
+//! to a device but cannot remove the right one, change its fingerprint, or
+//! make a send reach another device.
 
 use std::collections::HashMap;
 use std::io::ErrorKind;
@@ -47,6 +50,18 @@ const MAX_NETS: usize = 4;
 /// Answers a device sends per second at most, and in one burst.
 const ANSWERS_PER_SEC: f64 = 50.0;
 const ANSWER_BURST: f64 = 100.0;
+/// Answers one asker gets per second at most, and in one burst.
+const ASKER_PER_SEC: f64 = 4.0;
+const ASKER_BURST: f64 = 8.0;
+/// Askers whose budgets are kept, and how long an idle one is kept.
+const MAX_BUDGETS: usize = 1024;
+const BUDGET_IDLE: Duration = Duration::from_secs(10);
+/// How long this device's list of networks is used before it is read again.
+const SUBNETS_FOR: Duration = Duration::from_secs(5);
+/// Failed reads in a row after which a socket is opened again, and the
+/// pause after each.
+const MAX_FAILURES: u32 = 10;
+const FAIL_PAUSE: Duration = Duration::from_millis(200);
 /// Askers a device remembers, to tell them when it leaves.
 const MAX_ASKERS: usize = 64;
 const ASKER_FOR: Duration = Duration::from_secs(30);
@@ -55,15 +70,122 @@ const TICK: Duration = Duration::from_millis(250);
 /// How long the shared responder waits before it tries the port again.
 const REBIND_EVERY: Duration = Duration::from_secs(5);
 
-/// Whether `ip` is on a local network: the only askers that get an answer
-/// and the only answers that are believed.
-fn local(ip: Ipv4Addr) -> bool {
-    let [a, b, ..] = ip.octets();
-    ip.is_private() || ip.is_link_local() || ip.is_loopback() || (a == 100 && b & 0xc0 == 64)
-}
-
 fn would_block(err: &std::io::Error) -> bool {
     matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut)
+}
+
+/// What a failed read means: nothing (no packet yet, or Windows reporting
+/// an earlier send's ICMP error), or a socket that may be broken.
+fn harmless(err: &std::io::Error) -> bool {
+    would_block(err) || err.kind() == ErrorKind::ConnectionReset
+}
+
+/// This device's IPv4 networks. Only askers on them get an answer, and only
+/// answers from them are believed. Read again every few seconds, since
+/// networks come and go.
+struct Subnets {
+    nets: Vec<(u32, u32)>,
+    read: Option<Instant>,
+}
+
+impl Subnets {
+    fn new() -> Self {
+        Self {
+            nets: Vec::new(),
+            read: None,
+        }
+    }
+
+    /// Whether `ip` is on one of this device's networks (or is this device).
+    fn has(&mut self, ip: Ipv4Addr) -> bool {
+        if ip.is_loopback() {
+            return true;
+        }
+        if self.read.is_none_or(|at| at.elapsed() > SUBNETS_FOR) {
+            self.nets = subnets();
+            self.read = Some(Instant::now());
+        }
+        let ip = u32::from(ip);
+        self.nets.iter().any(|(base, mask)| ip & mask == *base)
+    }
+}
+
+fn subnets() -> Vec<(u32, u32)> {
+    let Ok(ifaces) = if_addrs::get_if_addrs() else {
+        return Vec::new();
+    };
+    ifaces
+        .into_iter()
+        .filter_map(|iface| match iface.addr {
+            if_addrs::IfAddr::V4(v4) if !v4.ip.is_loopback() && v4.prefixlen >= 8 => {
+                let mask = Net::mask(v4.prefixlen);
+                Some((u32::from(v4.ip) & mask, mask))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// A token bucket.
+struct Bucket {
+    tokens: f64,
+    at: Instant,
+}
+
+impl Bucket {
+    fn full(burst: f64, now: Instant) -> Self {
+        Self {
+            tokens: burst,
+            at: now,
+        }
+    }
+
+    /// Refills, then says whether one token is there (without taking it).
+    fn ready(&mut self, per_sec: f64, burst: f64, now: Instant) -> bool {
+        self.tokens =
+            (self.tokens + now.duration_since(self.at).as_secs_f64() * per_sec).min(burst);
+        self.at = now;
+        self.tokens >= 1.0
+    }
+}
+
+/// How many answers go out: a few a second to each asker, and a cap for all
+/// of them together, so one flooding asker does not hide the device from
+/// the others.
+struct Budgets {
+    all: Bucket,
+    each: HashMap<Ipv4Addr, Bucket>,
+}
+
+impl Budgets {
+    fn new(now: Instant) -> Self {
+        Self {
+            all: Bucket::full(ANSWER_BURST, now),
+            each: HashMap::new(),
+        }
+    }
+
+    fn take(&mut self, ip: Ipv4Addr, now: Instant) -> bool {
+        if !self.each.contains_key(&ip) && self.each.len() >= MAX_BUDGETS {
+            self.each
+                .retain(|_, b| now.duration_since(b.at) < BUDGET_IDLE);
+            if self.each.len() >= MAX_BUDGETS {
+                return false;
+            }
+        }
+        let each = self
+            .each
+            .entry(ip)
+            .or_insert_with(|| Bucket::full(ASKER_BURST, now));
+        if !each.ready(ASKER_PER_SEC, ASKER_BURST, now)
+            || !self.all.ready(ANSWERS_PER_SEC, ANSWER_BURST, now)
+        {
+            return false;
+        }
+        each.tokens -= 1.0;
+        self.all.tokens -= 1.0;
+        true
+    }
 }
 
 // ---- answering -------------------------------------------------------------
@@ -97,6 +219,10 @@ impl Responder {
             .clone()
     }
 
+    fn set_socket(&self, socket: Option<UdpSocket>) {
+        *self.socket.lock().unwrap_or_else(|e| e.into_inner()) = socket.map(Arc::new);
+    }
+
     /// Starts answering on `addr` in a thread of its own. Binding is tried
     /// again every few seconds while another program holds the port.
     fn start(addr: SocketAddr) -> Result<Arc<Self>> {
@@ -106,9 +232,7 @@ impl Responder {
             tokens: AtomicU64::new(0),
         });
         // Bound here at once when possible, so the first answer is not late.
-        if let Ok(socket) = bind(addr) {
-            *me.socket.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(socket));
-        }
+        me.set_socket(bind(addr).ok());
         let worker = Arc::clone(&me);
         std::thread::Builder::new()
             .name("onedrop-beacon".into())
@@ -118,17 +242,15 @@ impl Responder {
     }
 
     fn serve(&self, addr: SocketAddr) {
-        let mut budget = ANSWER_BURST;
-        let mut last = Instant::now();
+        let mut budgets = Budgets::new(Instant::now());
+        let mut subnets = Subnets::new();
         let mut buf = [0u8; 2048];
         let mut warned = false;
+        let mut failures = 0;
         loop {
             let Some(socket) = self.socket() else {
                 match bind(addr) {
-                    Ok(socket) => {
-                        *self.socket.lock().unwrap_or_else(|e| e.into_inner()) =
-                            Some(Arc::new(socket));
-                    }
+                    Ok(socket) => self.set_socket(Some(socket)),
                     Err(err) => {
                         if !warned {
                             tracing::info!("beacon port {addr} is busy ({err:#}); trying again");
@@ -140,23 +262,33 @@ impl Responder {
                 continue;
             };
             let (len, from) = match socket.recv_from(&mut buf) {
-                Ok(got) => got,
-                Err(err) if would_block(&err) => continue,
-                // Windows reports an earlier send's ICMP error here.
-                Err(_) => continue,
+                Ok(got) => {
+                    failures = 0;
+                    got
+                }
+                Err(err) if harmless(&err) => continue,
+                Err(err) => {
+                    // A socket that keeps failing (an iPhone back from the
+                    // background can leave one dead) is bound again.
+                    failures += 1;
+                    if failures >= MAX_FAILURES {
+                        tracing::info!("beacon socket keeps failing ({err}); binding it again");
+                        drop(socket);
+                        self.set_socket(None);
+                        failures = 0;
+                    }
+                    std::thread::sleep(FAIL_PAUSE);
+                    continue;
+                }
             };
-            let now = Instant::now();
-            budget = (budget + now.duration_since(last).as_secs_f64() * ANSWERS_PER_SEC)
-                .min(ANSWER_BURST);
-            last = now;
             let SocketAddr::V4(from4) = from else {
                 continue;
             };
+            let now = Instant::now();
             if len < BEACON_QUERY_LEN
                 || from.port() == 0
-                || !local(*from4.ip())
                 || decode_beacon(&buf[..len]).ok() != Some(Beacon::Query)
-                || budget < 1.0
+                || !subnets.has(*from4.ip())
             {
                 continue;
             }
@@ -164,10 +296,9 @@ impl Responder {
             let Some((_, answer)) = st.answer.as_ref() else {
                 continue;
             };
-            if answer.len() > len {
+            if answer.len() > len || !budgets.take(*from4.ip(), now) {
                 continue;
             }
-            budget -= 1.0;
             let _ = socket.send_to(answer, from);
             st.askers
                 .retain(|_, at| now.duration_since(*at) < ASKER_FOR);
@@ -288,19 +419,25 @@ pub fn watch(me: Option<DeviceId>) -> Result<Watcher> {
     )
 }
 
-fn watch_with(me: Option<DeviceId>, targets: Targets) -> Result<Watcher> {
-    let socket = UdpSocket::bind(SocketAddr::from(([0, 0, 0, 0], 0))).context("beacon socket")?;
-    socket.set_read_timeout(Some(TICK))?;
-    // iPhones need Apple's multicast entitlement to broadcast; they still
-    // ask by unicast.
-    let broadcast = targets.networks && !cfg!(target_os = "ios");
+/// iPhones need Apple's multicast entitlement to broadcast; they still ask
+/// by unicast.
+const BROADCAST: bool = !cfg!(target_os = "ios");
+
+fn ask_socket(broadcast: bool) -> std::io::Result<UdpSocket> {
+    let socket = bind(SocketAddr::from(([0, 0, 0, 0], 0)))?;
     if broadcast {
         socket.set_broadcast(true)?;
     }
+    Ok(socket)
+}
+
+fn watch_with(me: Option<DeviceId>, targets: Targets) -> Result<Watcher> {
+    let broadcast = targets.networks && BROADCAST;
+    let socket = ask_socket(broadcast).context("beacon socket")?;
     let (tx, rx) = mpsc::channel(64);
     std::thread::Builder::new()
         .name("onedrop-beacon-watch".into())
-        .spawn(move || ask_loop(&socket, me, &targets, broadcast, &tx))
+        .spawn(move || ask_loop(socket, me, &targets, broadcast, &tx))
         .context("starting the beacon watcher")?;
     Ok(Watcher { rx })
 }
@@ -312,14 +449,23 @@ impl Watcher {
     }
 }
 
+/// A device the watcher has heard from.
 struct Known {
     peer: Peer,
-    seen: Instant,
-    from: SocketAddr,
+    /// Each address it answered from, its device address there, and when it
+    /// last did. Each one times out on its own, and a `Bye` removes only the
+    /// one it came from, so a forged answer cannot push out the right one.
+    at: Vec<(Ipv4Addr, SocketAddr, Instant)>,
+}
+
+impl Known {
+    fn addrs(&self) -> Vec<SocketAddr> {
+        self.at.iter().map(|(_, addr, _)| *addr).collect()
+    }
 }
 
 fn ask_loop(
-    socket: &UdpSocket,
+    mut socket: UdpSocket,
     me: Option<DeviceId>,
     targets: &Targets,
     broadcast: bool,
@@ -332,6 +478,8 @@ fn ask_loop(
     let mut next_ask = started;
     let mut next_sweep = Some(started);
     let mut known: HashMap<DeviceId, Known> = HashMap::new();
+    let mut subnets = Subnets::new();
+    let mut failures = 0;
     let mut buf = [0u8; 2048];
     loop {
         if tx.is_closed() {
@@ -350,7 +498,9 @@ fn ask_loop(
                 }
             }
             for k in known.values() {
-                let _ = socket.send_to(&query, k.from);
+                for (ip, _, _) in &k.at {
+                    let _ = socket.send_to(&query, (*ip, targets.port));
+                }
             }
             for addr in &targets.fixed {
                 let _ = socket.send_to(&query, addr);
@@ -370,42 +520,46 @@ fn ask_loop(
             next_ask = now + ASK_EVERY;
         }
 
-        let gone: Vec<DeviceId> = known
-            .iter()
-            .filter(|(_, k)| now.duration_since(k.seen) > GONE_AFTER)
-            .map(|(id, _)| *id)
-            .collect();
-        for id in gone {
-            known.remove(&id);
-            if tx.blocking_send(PeerEvent::Lost(id)).is_err() {
+        for event in expire(&mut known, now) {
+            if tx.blocking_send(event).is_err() {
                 return;
             }
         }
 
         let (len, from) = match socket.recv_from(&mut buf) {
-            Ok(got) => got,
-            Err(_) => continue,
+            Ok(got) => {
+                failures = 0;
+                got
+            }
+            Err(err) if harmless(&err) => continue,
+            Err(err) => {
+                failures += 1;
+                if failures >= MAX_FAILURES
+                    && let Ok(fresh) = ask_socket(broadcast)
+                {
+                    tracing::info!("beacon socket keeps failing ({err}); opening another");
+                    socket = fresh;
+                    failures = 0;
+                }
+                std::thread::sleep(FAIL_PAUSE);
+                continue;
+            }
         };
-        let SocketAddr::V4(from4) = from else {
+        // Answers come from the beacon port of a device on this network.
+        let SocketAddr::V4(from) = from else {
             continue;
         };
-        if !local(*from4.ip()) {
+        if from.port() != targets.port || !subnets.has(*from.ip()) {
             continue;
         }
         let event = match decode_beacon(&buf[..len]) {
             Ok(Beacon::Here(announce)) if Some(announce.device.id) != me => {
-                let Some(peer) = peer_from(announce, from4, targets.loopback) else {
+                let Some(peer) = peer_from(announce, from, targets.loopback) else {
                     continue;
                 };
-                heard(&mut known, peer, from, Instant::now())
+                heard(&mut known, peer, *from.ip(), Instant::now())
             }
-            Ok(Beacon::Bye(id)) => known
-                .get(&id)
-                .is_some_and(|k| k.from.ip() == from.ip())
-                .then(|| {
-                    known.remove(&id);
-                    PeerEvent::Lost(id)
-                }),
+            Ok(Beacon::Bye(id)) => bye(&mut known, id, *from.ip()),
             _ => None,
         };
         if let Some(event) = event
@@ -416,14 +570,50 @@ fn ask_loop(
     }
 }
 
-/// Records an answer; returns what changed, if anything.
+/// Drops addresses that stopped answering; a device with none left is gone.
+fn expire(known: &mut HashMap<DeviceId, Known>, now: Instant) -> Vec<PeerEvent> {
+    let mut events = Vec::new();
+    known.retain(|id, k| {
+        let before = k.at.len();
+        k.at.retain(|(_, _, seen)| now.duration_since(*seen) <= GONE_AFTER);
+        if k.at.is_empty() {
+            events.push(PeerEvent::Lost(*id));
+            return false;
+        }
+        if k.at.len() != before {
+            k.peer.addrs = k.addrs();
+            events.push(PeerEvent::Found(k.peer.clone()));
+        }
+        true
+    });
+    events
+}
+
+/// A device says it is leaving, from `ip`: only that address goes.
+fn bye(known: &mut HashMap<DeviceId, Known>, id: DeviceId, ip: Ipv4Addr) -> Option<PeerEvent> {
+    let k = known.get_mut(&id)?;
+    let before = k.at.len();
+    k.at.retain(|(from, _, _)| *from != ip);
+    if k.at.len() == before {
+        return None;
+    }
+    if k.at.is_empty() {
+        known.remove(&id);
+        return Some(PeerEvent::Lost(id));
+    }
+    k.peer.addrs = k.addrs();
+    Some(PeerEvent::Found(k.peer.clone()))
+}
+
+/// Records an answer from `ip`; returns what changed, if anything.
 fn heard(
     known: &mut HashMap<DeviceId, Known>,
     mut peer: Peer,
-    from: SocketAddr,
+    ip: Ipv4Addr,
     now: Instant,
 ) -> Option<PeerEvent> {
     let id = peer.device.id;
+    let addr = *peer.addrs.first()?;
     if !known.contains_key(&id) {
         if known.len() >= MAX_KNOWN {
             return None;
@@ -432,25 +622,26 @@ fn heard(
             id,
             Known {
                 peer: peer.clone(),
-                seen: now,
-                from,
+                at: vec![(ip, addr, now)],
             },
         );
         return Some(PeerEvent::Found(peer));
     }
     let k = known.get_mut(&id)?;
-    k.seen = now;
-    k.from = from;
-    // A device on two networks answers from both: keep every address.
-    let mut addrs = k.peer.addrs.clone();
-    for addr in &peer.addrs {
-        if !addrs.contains(addr) && addrs.len() < MAX_ADDRS {
-            addrs.push(*addr);
-        }
+    // The id is made from the fingerprint, so a device's fingerprint never
+    // changes: an answer with another one is forged.
+    if k.peer.fingerprint != peer.fingerprint {
+        return None;
     }
-    peer.addrs = addrs;
+    // A device on two networks answers from both: keep every address.
+    if let Some(entry) = k.at.iter_mut().find(|(from, _, _)| *from == ip) {
+        entry.1 = addr;
+        entry.2 = now;
+    } else if k.at.len() < MAX_ADDRS {
+        k.at.push((ip, addr, now));
+    }
+    peer.addrs = k.addrs();
     let same = k.peer.device == peer.device
-        && k.peer.fingerprint == peer.fingerprint
         && k.peer.trusted_only == peer.trusted_only
         && k.peer.addrs == peer.addrs;
     if same {
@@ -504,8 +695,10 @@ impl Net {
     }
 }
 
-/// This device's private IPv4 networks, at most [`MAX_NETS`]. Point-to-point
-/// links (VPNs) and networks larger than a /16 are left out.
+/// This device's private IPv4 networks that are up, at most [`MAX_NETS`],
+/// the one the system uses for the internet first (so virtual adapters for
+/// VMs or WSL do not crowd out the Wi‑Fi). Point-to-point links (VPNs) and
+/// networks larger than a /16 are left out.
 fn networks() -> Vec<Net> {
     let Ok(ifaces) = if_addrs::get_if_addrs() else {
         return Vec::new();
@@ -520,6 +713,10 @@ fn networks() -> Vec<Net> {
             prefix: v4.prefixlen,
         };
         if iface.is_p2p
+            || matches!(
+                iface.oper_status,
+                if_addrs::IfOperStatus::Down | if_addrs::IfOperStatus::NotPresent
+            )
             || !v4.ip.is_private()
             || !(16..=30).contains(&v4.prefixlen)
             || nets.contains(&net)
@@ -527,11 +724,24 @@ fn networks() -> Vec<Net> {
             continue;
         }
         nets.push(net);
-        if nets.len() == MAX_NETS {
-            break;
-        }
     }
+    if let Some(main) = main_ip() {
+        nets.sort_by_key(|n| n.ip != main);
+    }
+    nets.truncate(MAX_NETS);
     nets
+}
+
+/// The address the system would use to reach the internet. Nothing is sent:
+/// connecting a UDP socket only picks a route. 192.0.2.1 is a documentation
+/// address that no one uses.
+fn main_ip() -> Option<Ipv4Addr> {
+    let socket = UdpSocket::bind(SocketAddr::from(([0, 0, 0, 0], 0))).ok()?;
+    socket.connect(SocketAddr::from(([192, 0, 2, 1], 9))).ok()?;
+    match socket.local_addr().ok()? {
+        SocketAddr::V4(addr) => Some(*addr.ip()),
+        SocketAddr::V6(_) => None,
+    }
 }
 
 #[cfg(test)]
@@ -699,15 +909,112 @@ mod tests {
         assert!(peer_from(announce("Loop"), lo, false).is_none());
     }
 
+    fn heard_from(a: &Announce, ip: [u8; 4]) -> Peer {
+        peer_from(
+            a.clone(),
+            SocketAddrV4::new(Ipv4Addr::from(ip), 47821),
+            false,
+        )
+        .unwrap()
+    }
+
     #[test]
-    fn only_local_askers() {
-        assert!(local(Ipv4Addr::new(192, 168, 0, 2)));
-        assert!(local(Ipv4Addr::new(10, 1, 2, 3)));
-        assert!(local(Ipv4Addr::new(172, 20, 0, 1)));
-        assert!(local(Ipv4Addr::new(169, 254, 3, 3)));
-        assert!(local(Ipv4Addr::new(100, 100, 1, 1)));
-        assert!(!local(Ipv4Addr::new(8, 8, 8, 8)));
-        assert!(!local(Ipv4Addr::new(100, 128, 0, 1)));
+    fn each_asker_has_its_own_budget() {
+        let now = Instant::now();
+        let mut b = Budgets::new(now);
+        let a = Ipv4Addr::new(192, 168, 1, 2);
+        for _ in 0..ASKER_BURST as usize {
+            assert!(b.take(a, now));
+        }
+        assert!(!b.take(a, now));
+        assert!(b.take(Ipv4Addr::new(192, 168, 1, 3), now));
+        // Refills with time.
+        assert!(b.take(a, now + Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn bye_removes_only_its_own_address() {
+        let now = Instant::now();
+        let a = announce("Two Nets");
+        let mut known = HashMap::new();
+        heard(
+            &mut known,
+            heard_from(&a, [192, 168, 1, 5]),
+            Ipv4Addr::new(192, 168, 1, 5),
+            now,
+        )
+        .unwrap();
+        let Some(PeerEvent::Found(p)) = heard(
+            &mut known,
+            heard_from(&a, [10, 0, 0, 5]),
+            Ipv4Addr::new(10, 0, 0, 5),
+            now,
+        ) else {
+            panic!("expected a second address");
+        };
+        assert_eq!(p.addrs.len(), 2);
+        // A bye from an address the device never answered from changes nothing.
+        assert!(bye(&mut known, a.device.id, Ipv4Addr::new(192, 168, 1, 66)).is_none());
+        let Some(PeerEvent::Found(p)) = bye(&mut known, a.device.id, Ipv4Addr::new(10, 0, 0, 5))
+        else {
+            panic!("expected one address left");
+        };
+        assert_eq!(p.addrs, vec![SocketAddr::from(([192, 168, 1, 5], 47820))]);
+        assert!(matches!(
+            bye(&mut known, a.device.id, Ipv4Addr::new(192, 168, 1, 5)),
+            Some(PeerEvent::Lost(_))
+        ));
+    }
+
+    #[test]
+    fn another_fingerprint_for_a_known_device_is_ignored() {
+        let now = Instant::now();
+        let a = announce("Real");
+        let mut known = HashMap::new();
+        let ip = Ipv4Addr::new(192, 168, 1, 5);
+        heard(&mut known, heard_from(&a, [192, 168, 1, 5]), ip, now).unwrap();
+        let mut forged = heard_from(&a, [192, 168, 1, 9]);
+        forged.fingerprint.0[31] ^= 1;
+        assert!(heard(&mut known, forged, Ipv4Addr::new(192, 168, 1, 9), now).is_none());
+        assert_eq!(known[&a.device.id].peer.fingerprint, a.fingerprint);
+    }
+
+    #[test]
+    fn addresses_time_out_one_by_one() {
+        let t0 = Instant::now();
+        let a = announce("Mover");
+        let mut known = HashMap::new();
+        heard(
+            &mut known,
+            heard_from(&a, [192, 168, 1, 5]),
+            Ipv4Addr::new(192, 168, 1, 5),
+            t0,
+        )
+        .unwrap();
+        let t1 = t0 + Duration::from_secs(10);
+        heard(
+            &mut known,
+            heard_from(&a, [10, 0, 0, 5]),
+            Ipv4Addr::new(10, 0, 0, 5),
+            t1,
+        )
+        .unwrap();
+        assert!(expire(&mut known, t0 + Duration::from_secs(5)).is_empty());
+        let events = expire(&mut known, t0 + GONE_AFTER + Duration::from_secs(1));
+        let [PeerEvent::Found(p)] = events.as_slice() else {
+            panic!("expected the old address to go");
+        };
+        assert_eq!(p.addrs, vec![SocketAddr::from(([10, 0, 0, 5], 47820))]);
+        let events = expire(&mut known, t1 + GONE_AFTER + Duration::from_secs(1));
+        assert!(matches!(events.as_slice(), [PeerEvent::Lost(_)]));
+        assert!(known.is_empty());
+    }
+
+    #[test]
+    fn only_this_devices_networks() {
+        let mut nets = Subnets::new();
+        assert!(nets.has(Ipv4Addr::LOCALHOST));
+        assert!(!nets.has(Ipv4Addr::new(203, 0, 113, 7)));
     }
 
     #[test]

@@ -51,7 +51,9 @@ fn system_bonjour() -> bool {
 
 /// Keeps this device advertised until dropped.
 pub struct Advertiser {
-    inner: AdInner,
+    /// mDNS or Bonjour; `None` if it could not start (the beacon still
+    /// announces the device).
+    inner: Option<AdInner>,
     /// Answers LAN beacon queries; `None` if the beacon could not start.
     presence: Option<beacon::Presence>,
 }
@@ -69,13 +71,14 @@ enum AdInner {
 impl Drop for Advertiser {
     fn drop(&mut self) {
         match &self.inner {
-            AdInner::Mdns { daemon, fullname } => {
+            Some(AdInner::Mdns { daemon, fullname }) => {
                 let _ = daemon.unregister(fullname);
                 let _ = daemon.shutdown();
             }
             // Withdraws itself when dropped.
             #[cfg(target_vendor = "apple")]
-            AdInner::Bonjour(_) => {}
+            Some(AdInner::Bonjour(_)) => {}
+            None => {}
         }
     }
 }
@@ -86,17 +89,27 @@ pub fn advertise(device: &DeviceInfo, fingerprint: &Fingerprint, port: u16) -> R
 }
 
 /// Like [`advertise`]; `trusted_only` asks browsers that do not trust this
-/// device to leave it out of their lists.
+/// device to leave it out of their lists. Fails only if neither mDNS nor
+/// the LAN beacon could start: either one is enough to be found.
 pub fn advertise_with(
     device: &DeviceInfo,
     fingerprint: &Fingerprint,
     port: u16,
     trusted_only: bool,
 ) -> Result<Advertiser> {
-    let inner = start_ad(device, fingerprint, port, trusted_only)?;
-    let presence = beacon::present(&announce(device, fingerprint, port, trusted_only))
-        .inspect_err(|err| tracing::warn!("LAN beacon not started: {err:#}"))
-        .ok();
+    let inner = start_ad(device, fingerprint, port, trusted_only);
+    let presence = beacon::present(&announce(device, fingerprint, port, trusted_only));
+    let (inner, presence) = match (inner, presence) {
+        (Err(err), Err(_)) => return Err(err),
+        (inner, presence) => (
+            inner
+                .inspect_err(|err| tracing::warn!("mDNS not started: {err:#}"))
+                .ok(),
+            presence
+                .inspect_err(|err| tracing::warn!("LAN beacon not started: {err:#}"))
+                .ok(),
+        ),
+    };
     Ok(Advertiser { inner, presence })
 }
 
@@ -148,10 +161,16 @@ impl Advertiser {
             presence.update(&announce(device, fingerprint, port, trusted_only));
         }
         match &mut self.inner {
-            AdInner::Mdns {
+            // mDNS could not start before; try again with the new details.
+            None => {
+                self.inner = start_ad(device, fingerprint, port, trusted_only)
+                    .inspect_err(|err| tracing::debug!("mDNS still not started: {err:#}"))
+                    .ok();
+            }
+            Some(AdInner::Mdns {
                 daemon,
                 fullname: old,
-            } => {
+            }) => {
                 let info = service_info(device, fingerprint, port, trusted_only)?;
                 let fullname = info.get_fullname().to_owned();
                 if fullname != *old {
@@ -161,11 +180,11 @@ impl Advertiser {
                 *old = fullname;
             }
             #[cfg(target_vendor = "apple")]
-            AdInner::Bonjour(ad) => {
+            Some(AdInner::Bonjour(ad)) => {
                 // Withdrawn first, so the new record does not clash with the
                 // old one's name. Browsers see it leave and come back.
                 drop(ad.take());
-                self.inner = start_ad(device, fingerprint, port, trusted_only)?;
+                self.inner = Some(start_ad(device, fingerprint, port, trusted_only)?);
             }
         }
         Ok(())
@@ -285,7 +304,8 @@ async fn browse_mdns(duration: Duration, me: Option<DeviceId>) -> Result<Vec<Pee
 
 /// Browses until dropped, reporting peers as they come and go.
 pub struct Watcher {
-    inner: WatchInner,
+    /// mDNS or Bonjour; `None` if it could not start or stopped.
+    inner: Option<WatchInner>,
     /// The LAN beacon beside mDNS; `None` if it could not start or stopped.
     beacon: Option<beacon::Watcher>,
     /// Which sources see each device ([`FROM_MDNS`], [`FROM_BEACON`]). A
@@ -322,10 +342,17 @@ impl Drop for MdnsWatcher {
 
 /// Starts browsing for peers, leaving out `me`.
 pub fn watch(me: Option<DeviceId>) -> Result<Watcher> {
-    let inner = watch_mdns(me)?;
-    let beacon = beacon::watch(me)
-        .inspect_err(|err| tracing::warn!("LAN beacon not started: {err:#}"))
-        .ok();
+    let (inner, beacon) = match (watch_mdns(me), beacon::watch(me)) {
+        (Err(err), Err(_)) => return Err(err),
+        (inner, beacon) => (
+            inner
+                .inspect_err(|err| tracing::warn!("mDNS browsing not started: {err:#}"))
+                .ok(),
+            beacon
+                .inspect_err(|err| tracing::warn!("LAN beacon not started: {err:#}"))
+                .ok(),
+        ),
+    };
     Ok(Watcher {
         inner,
         beacon,
@@ -360,12 +387,14 @@ impl WatchInner {
 }
 
 impl Watcher {
-    /// The next change, or `None` once mDNS browsing has stopped.
+    /// The next change, or `None` once mDNS browsing stopped (or the
+    /// beacon, if mDNS could not start).
     pub async fn next(&mut self) -> Option<PeerEvent> {
         loop {
-            let (event, from) = match &mut self.beacon {
-                Some(beacon) => tokio::select! {
-                    event = self.inner.next() => (event?, FROM_MDNS),
+            let (event, from) = match (&mut self.inner, &mut self.beacon) {
+                (Some(inner), Some(beacon)) => tokio::select! {
+                    // mDNS stopping ends the watcher, so it is started again.
+                    event = inner.next() => (event?, FROM_MDNS),
                     event = beacon.next() => match event {
                         Some(event) => (event, FROM_BEACON),
                         None => {
@@ -374,7 +403,9 @@ impl Watcher {
                         }
                     },
                 },
-                None => (self.inner.next().await?, FROM_MDNS),
+                (Some(inner), None) => (inner.next().await?, FROM_MDNS),
+                (None, Some(beacon)) => (beacon.next().await?, FROM_BEACON),
+                (None, None) => return None,
             };
             if let Some(event) = merge(&mut self.seen, event, from) {
                 return Some(event);
@@ -548,7 +579,7 @@ pub(crate) fn advertise_mdns_for_test(
     let fullname = info.get_fullname().to_owned();
     daemon.register(info)?;
     Ok(Advertiser {
-        inner: AdInner::Mdns { daemon, fullname },
+        inner: Some(AdInner::Mdns { daemon, fullname }),
         presence: None,
     })
 }
@@ -558,12 +589,12 @@ pub(crate) fn watch_mdns_for_test() -> Result<Watcher> {
     let daemon = ServiceDaemon::new()?;
     let events = daemon.browse(MDNS_SERVICE)?;
     Ok(Watcher {
-        inner: WatchInner::Mdns(MdnsWatcher {
+        inner: Some(WatchInner::Mdns(MdnsWatcher {
             daemon,
             events,
             me: None,
             instances: HashMap::new(),
-        }),
+        })),
         beacon: None,
         seen: HashMap::new(),
     })
