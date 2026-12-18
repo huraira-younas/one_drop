@@ -771,6 +771,38 @@ fn random_transfer_id() -> Result<TransferId> {
 
 type Manifest = (OfferPayload, HashMap<u32, Source>);
 
+/// One file of a send of paths: where it is, its path in the transfer and
+/// its size. For senders outside this crate (the app hands these to a
+/// browser engine).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListedFile {
+    pub path: PathBuf,
+    pub rel_path: String,
+    pub size: u64,
+}
+
+/// The files a send of `paths` holds, found the way a send finds them:
+/// folders walked and top-level names made unique. Empty folders are left
+/// out.
+pub fn list_files(paths: &[PathBuf]) -> Result<Vec<ListedFile>> {
+    let (offer, sources) = build_manifest(paths, DEFAULT_CHUNK_SIZE)?;
+    let OfferPayload::Files { entries, .. } = offer else {
+        return Ok(Vec::new());
+    };
+    Ok(entries
+        .into_iter()
+        .filter(|e| e.kind == EntryKind::File)
+        .filter_map(|e| match sources.get(&e.file_id)? {
+            Source::Path(path) => Some(ListedFile {
+                path: path.clone(),
+                rel_path: e.rel_path,
+                size: e.size,
+            }),
+            Source::Open(..) => None,
+        })
+        .collect())
+}
+
 /// Turns the picked files and folders into offer entries and remembers each
 /// file's real path. Symlinks inside folders are skipped, so a folder can
 /// never leak files from outside it.
@@ -997,6 +1029,19 @@ impl ManifestBuilder {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn list_files_walks_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let top = dir.path().join("Photos");
+        std::fs::create_dir_all(top.join("2026/empty")).unwrap();
+        std::fs::write(top.join("2026/a.jpg"), b"abc").unwrap();
+        std::fs::write(dir.path().join("note.txt"), b"hello").unwrap();
+        let mut got = super::list_files(&[top, dir.path().join("note.txt")]).unwrap();
+        got.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+        let rels: Vec<_> = got.iter().map(|f| (f.rel_path.as_str(), f.size)).collect();
+        assert_eq!(rels, [("Photos/2026/a.jpg", 3), ("note.txt", 5)]);
+    }
+
     use super::one_component;
 
     #[test]

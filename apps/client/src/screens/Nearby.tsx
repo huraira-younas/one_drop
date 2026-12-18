@@ -1,8 +1,8 @@
-import { useRef, type CSSProperties } from 'react';
+import { useRef, type CSSProperties, type MouseEvent } from 'react';
 import type { Ctx } from '../App';
 import { api, onWebsite } from '../api';
 import { Icon } from '../icons';
-import { deviceIcon, label, model, pct, statusLine, thisDevice } from '../format';
+import { deviceIcon, label, model, names, pct, sentLine, statusLine, thisDevice } from '../format';
 import { usePresence } from '../presence';
 import { isLive, type Item, type Peer } from '../types';
 
@@ -22,7 +22,11 @@ function spot(slot: number) {
 }
 
 export function Nearby({ ctx }: { ctx: Ctx }) {
-  const { snap, sel } = ctx;
+  const { snap, sel, sels } = ctx;
+  const picked = (p: Peer) => sels.some((s) => s.id === p.id);
+  // Shift, ⌘ or Ctrl adds a device to the ones picked; a plain click picks
+  // only it.
+  const choose = (e: MouseEvent, id: string) => (e.shiftKey || e.metaKey || e.ctrlKey ? ctx.toggle(id) : ctx.pick(id));
   const peers = snap.peers;
   const shown = usePresence(peers, (p) => p.id);
   const live = snap.items.filter(isLive);
@@ -46,16 +50,18 @@ export function Nearby({ ctx }: { ctx: Ctx }) {
   }
   const onRadar = shown.filter((s) => slots.has(s.key));
   const extra = shown.filter((s) => !slots.has(s.key) && !s.leaving);
-  const target = sel && slots.has(sel.id) ? spot(slots.get(sel.id)!) : undefined;
+  const targets = sels.filter((p) => slots.has(p.id)).map((p) => ({ id: p.id, ...spot(slots.get(p.id)!) }));
 
   const activeWith = (p: Peer): Item | undefined => live.find((i) => i.peerId === p.id && i.status === 'active');
   const waits = (p: Peer) => live.some((i) => i.peerId === p.id && i.status === 'waiting');
   const pickFiles = (folder: boolean) => {
-    if (!sel) return;
-    ctx.run(api.pickAndSend(sel.id, folder)).then((id) => {
-      if (id) ctx.flash(`Sending to ${sel.name}`);
+    if (!sels.length) return;
+    ctx.run(api.send(sels.map((p) => p.id), { pick: { folder } })).then((sent) => {
+      if (sent) ctx.flash(sentLine(sent, peers));
     });
   };
+  const newOnes = sels.filter((p) => !p.trusted).length;
+  const clash = sels.find((p) => p.nameClash);
 
   return (
     <div className="nearby">
@@ -76,19 +82,21 @@ export function Nearby({ ctx }: { ctx: Ctx }) {
               <span className="ring sweep late" aria-hidden="true" />
             </>
           )}
-          {target && (
+          {targets.length > 0 && (
             <svg className="link-line" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
-              <line
-                key={sel!.id}
-                x1="50"
-                y1="50"
-                x2={target.x}
-                y2={target.y}
-                stroke="var(--hi)"
-                strokeWidth="2"
-                strokeDasharray="6 5"
-                vectorEffect="non-scaling-stroke"
-              />
+              {targets.map((t) => (
+                <line
+                  key={t.id}
+                  x1="50"
+                  y1="50"
+                  x2={t.x}
+                  y2={t.y}
+                  stroke="var(--hi)"
+                  strokeWidth="2"
+                  strokeDasharray="6 5"
+                  vectorEffect="non-scaling-stroke"
+                />
+              ))}
             </svg>
           )}
           {onRadar.map(({ item: p, leaving }) => {
@@ -127,8 +135,8 @@ export function Nearby({ ctx }: { ctx: Ctx }) {
                 key={p.id}
                 className={'peer' + (leaving ? ' out' : '')}
                 style={style}
-                onClick={() => ctx.pick(p.id)}
-                aria-pressed={sel?.id === p.id}
+                onClick={(e) => choose(e, p.id)}
+                aria-pressed={picked(p)}
                 aria-label={`${p.name}, ${model(p.os, p.kind)}`}
                 tabIndex={leaving ? -1 : undefined}
               >
@@ -163,7 +171,7 @@ export function Nearby({ ctx }: { ctx: Ctx }) {
         {extra.length > 0 && (
           <div className="more-peers">
             {extra.map(({ item: p }) => (
-              <button key={p.id} className="chip pop" aria-pressed={sel?.id === p.id} onClick={() => ctx.pick(p.id)}>
+              <button key={p.id} className="chip pop" aria-pressed={picked(p)} onClick={(e) => choose(e, p.id)}>
                 {p.name}
               </button>
             ))}
@@ -201,28 +209,51 @@ export function Nearby({ ctx }: { ctx: Ctx }) {
         <section className="card">
           {sel ? (
             <>
-              <div className="target swap" key={sel.id}>
-                <span className="tile accent">
-                  <Icon name={deviceIcon(sel)} />
-                </span>
-                <div style={{ flex: '1 1 auto', minWidth: 0 }}>
-                  <h2 className="ellipsis">{sel.name}</h2>
-                  <span className="small subtle">
-                    {model(sel.os, sel.kind)}
-                    {sel.addrs[0] && (
-                      <>
-                        {' · '}
-                        <span className="mono">{sel.addrs[0].replace(/:\d+$/, '')}</span>
-                      </>
-                    )}
+              {sels.length === 1 ? (
+                <div className="target swap" key={sel.id}>
+                  <span className="tile accent">
+                    <Icon name={deviceIcon(sel)} />
                   </span>
+                  <div style={{ flex: '1 1 auto', minWidth: 0 }}>
+                    <h2 className="ellipsis">{sel.name}</h2>
+                    <span className="small subtle">
+                      {model(sel.os, sel.kind)}
+                      {sel.addrs[0] && (
+                        <>
+                          {' · '}
+                          <span className="mono">{sel.addrs[0].replace(/:\d+$/, '')}</span>
+                        </>
+                      )}
+                    </span>
+                  </div>
+                  <span className={'trust' + (sel.trusted ? ' yes' : '')}>{sel.trusted ? 'Trusted' : 'New'}</span>
                 </div>
-                <span className={'trust' + (sel.trusted ? ' yes' : '')}>{sel.trusted ? 'Trusted' : 'New'}</span>
-              </div>
-              {sel.nameClash && (
+              ) : (
+                <div className="target swap" key="many">
+                  <span className="tile accent many" data-count={sels.length}>
+                    <Icon name={deviceIcon(sel)} />
+                  </span>
+                  <div style={{ flex: '1 1 auto', minWidth: 0 }}>
+                    <h2 className="ellipsis">{names(sels)}</h2>
+                    <span className="small subtle">{sels.length} devices get the same files</span>
+                  </div>
+                  <span className={'trust' + (newOnes ? '' : ' yes')}>{newOnes ? `${newOnes} new` : 'Trusted'}</span>
+                </div>
+              )}
+              {clash && (
                 <div className="clash" role="alert">
-                  Not the {sel.name} you trust: a new device with the same name. You will see a code to check before
+                  Not the {clash.name} you trust: a new device with the same name. You will see a code to check before
                   anything is sent.
+                </div>
+              )}
+              {peers.length > 1 && (
+                <div className="send-to" role="group" aria-label="Devices to send to">
+                  <span className="small subtle">Send to</span>
+                  {peers.map((p) => (
+                    <button key={p.id} className="chip sm" aria-pressed={picked(p)} onClick={() => ctx.toggle(p.id)}>
+                      {p.name}
+                    </button>
+                  ))}
                 </div>
               )}
               <button className="dropzone" onClick={() => pickFiles(false)}>

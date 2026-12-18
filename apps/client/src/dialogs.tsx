@@ -4,7 +4,7 @@ import { api, inTauri, onWebsite, webPairInfo } from './api';
 import { SITE } from './web/engine';
 import { Icon } from './icons';
 import { ScanOverlay, scanQr } from './scan';
-import { deviceIcon, label, sizeLabel } from './format';
+import { deviceIcon, label, names, sentLine, sizeLabel } from './format';
 import type { Item, PairInfo, Pairing, Peer, Shared } from './types';
 
 /** A modal: a centred card on desktop, a bottom sheet on phones. Escape or
@@ -216,13 +216,18 @@ export function ShareDialog({ ctx, shared, close }: { ctx: Ctx; shared: Shared; 
     });
   }, [ctx.snap.peers]);
   const here = (p: Peer) => ctx.snap.peers.some((q) => q.id === p.id);
+  // Starts with the devices picked on the radar; tap rows to change it.
+  const [chosen, setChosen] = useState<string[]>(() => ctx.sels.map((p) => p.id));
+  const targets = rows.filter((p) => here(p) && chosen.includes(p.id));
+  const flip = (id: string) => setChosen((c) => (c.includes(id) ? c.filter((x) => x !== id) : [...c, id]));
   return (
     <Dialog title="Send" close={close}>
       {(dismiss) => {
-        const send = async (peer: Peer) => {
-          const id = await ctx.run(api.sendShared(peer.id, shared.id));
-          if (id) {
-            ctx.flash(`Sending to ${peer.name}`);
+        const send = async () => {
+          if (!targets.length) return;
+          const sent = await ctx.run(api.send(targets.map((p) => p.id), { shared: shared.id }));
+          if (sent) {
+            ctx.flash(sentLine(sent, ctx.snap.peers));
             dismiss();
           }
         };
@@ -236,16 +241,25 @@ export function ShareDialog({ ctx, shared, close }: { ctx: Ctx; shared: Shared; 
       )}
       <div className="share-list">
         {rows.map((p) => (
-          <button key={p.id} className="btn share-peer" disabled={!here(p)} onClick={() => send(p)}>
+          <button
+            key={p.id}
+            className="btn share-peer"
+            disabled={!here(p)}
+            aria-pressed={here(p) && chosen.includes(p.id)}
+            onClick={() => flip(p.id)}
+          >
             <Icon name={deviceIcon(p)} size={20} />
             <span className="ellipsis">{p.name}</span>
-            {!here(p) && <span className="muted share-gone">Left</span>}
+            {!here(p) ? <span className="muted share-gone">Left</span> : <span className="tick" aria-hidden="true" />}
           </button>
         ))}
         <p className="muted share-looking">
           {rows.length ? 'Looking for more devices…' : 'Looking for devices on this Wi‑Fi. Open One Drop on the other device.'}
         </p>
       </div>
+      <button className="btn primary" disabled={!targets.length} onClick={send}>
+        {targets.length ? `Send to ${names(targets)}` : 'Pick one or more devices'}
+      </button>
       <button className="btn" onClick={() => ctx.open('pair')}>
         Connect by address or QR code
       </button>
@@ -259,22 +273,24 @@ export function ShareDialog({ ctx, shared, close }: { ctx: Ctx; shared: Shared; 
   );
 }
 
-export function TextDialog({ ctx, peer, close }: { ctx: Ctx; peer: Peer; close: () => void }) {
+export function TextDialog({ ctx, peers, close }: { ctx: Ctx; peers: Peer[]; close: () => void }) {
   const [text, setText] = useState('');
+  // The devices it was opened for, even if the radar changes meanwhile.
+  const [to] = useState(peers);
   return (
     <Dialog title="Send text" close={close} wide>
       {(dismiss) => {
         const send = async () => {
           if (!text.trim()) return;
-          const id = await ctx.run(api.sendText(peer.id, text));
-          if (id) {
-            ctx.flash(`Text sent to ${peer.name}`);
+          const sent = await ctx.run(api.send(to.map((p) => p.id), { text }));
+          if (sent) {
+            ctx.flash(sentLine(sent, to, 'Text sent to'));
             dismiss();
           }
         };
         return (
           <>
-      <h2>Send text to {peer.name}</h2>
+      <h2 className="ellipsis">Send text to {names(to)}</h2>
       <label className="field">
         Text, a link or a note
         <textarea

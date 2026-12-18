@@ -166,6 +166,9 @@ pub enum Outgoing {
     Text(String),
 }
 
+/// A device and the transfer started for it, or why none started.
+pub type SendStart = (String, Result<String>);
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PairInfo {
@@ -1606,9 +1609,23 @@ impl Engine {
         self.ask_attention();
     }
 
-    /// Sends what was shared to a device: the share the user looked at,
-    /// not one that replaced it a moment ago.
-    pub fn send_shared(self: &Arc<Self>, peer_id: &str, id: u32) -> Result<String> {
+    /// Starts the same send to each device; one that cannot start does not
+    /// stop the others.
+    pub fn send_to_each(self: &Arc<Self>, peer_ids: &[String], what: &Outgoing) -> Vec<SendStart> {
+        peer_ids
+            .iter()
+            .map(|peer| (peer.clone(), self.send_to(peer, what.clone())))
+            .collect()
+    }
+
+    /// Sends what was shared to each device: the share the user looked at,
+    /// not one that replaced it a moment ago. Also returns the share, which
+    /// the UI sends on to browsers.
+    pub fn send_shared(
+        self: &Arc<Self>,
+        peer_ids: &[String],
+        id: u32,
+    ) -> Result<(Vec<SendStart>, Outgoing)> {
         let what = self.update(|st| match &st.shared {
             Some((now, what)) if *now == id => Ok(what.clone()),
             Some(_) => Err(anyhow!(
@@ -1616,14 +1633,16 @@ impl Engine {
             )),
             None => Err(anyhow!("Nothing is waiting to be sent")),
         })?;
-        // Kept until the send starts, so a failure leaves it to try again.
-        let sent = self.send_to(peer_id, what)?;
-        self.update(|st| {
-            if st.shared.as_ref().is_some_and(|(now, _)| *now == id) {
-                st.shared = None;
-            }
-        });
-        Ok(sent)
+        let results = self.send_to_each(peer_ids, &what);
+        // Kept while nothing started, so a failure leaves it to try again.
+        if peer_ids.is_empty() || results.iter().any(|(_, r)| r.is_ok()) {
+            self.update(|st| {
+                if st.shared.as_ref().is_some_and(|(now, _)| *now == id) {
+                    st.shared = None;
+                }
+            });
+        }
+        Ok((results, what))
     }
 
     pub fn drop_shared(&self) {

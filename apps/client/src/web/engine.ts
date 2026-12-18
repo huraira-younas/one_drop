@@ -18,8 +18,16 @@ export const SITE = 'https://huraira-younas.github.io/one_drop/';
 export const WEB = 'web:';
 export const isWebId = (id: string) => id.startsWith(WEB) || id.startsWith('w-');
 
+/** What sending needs of a file. A `File` is one; in the app, files picked
+ *  through the system read their bytes through Rust. */
+export interface FileSource {
+  name: string;
+  size: number;
+  slice(start: number, end: number): { arrayBuffer(): Promise<ArrayBuffer> };
+}
+
 export interface PickedFile {
-  file: File;
+  file: FileSource;
   /** Relative path, "Photos/IMG_1.jpg" for a folder. */
   path: string;
 }
@@ -42,6 +50,8 @@ interface Outgoing {
   confirmed?: (ok: boolean) => void;
   doneAck?: () => void;
   acked: number;
+  /** Called once the send is over, however it ended. */
+  ended?: () => void;
 }
 
 interface Incoming {
@@ -446,7 +456,7 @@ export class WebEngine {
     return item;
   }
 
-  sendFiles(peerId: string, files: PickedFile[], folder = false): string {
+  sendFiles(peerId: string, files: PickedFile[], folder = false, ended?: () => void): string {
     if (this.elsewhere) throw ELSEWHERE;
     if (!files.length) throw 'Nothing to send';
     const total = files.reduce((n, f) => n + f.file.size, 0);
@@ -458,7 +468,7 @@ export class WebEngine {
       count: files.length,
       totalBytes: total,
     });
-    void this.run({ item, files, paused: false, acked: 0 });
+    void this.run({ item, files, paused: false, acked: 0, ended });
     return item.id;
   }
 
@@ -515,6 +525,8 @@ export class WebEngine {
     } catch (e) {
       if (!['cancelled', 'declined', 'done'].includes(item.status)) this.fail(item, e instanceof Error ? e.message : String(e));
       this.emit();
+    } finally {
+      o.ended?.();
     }
   }
 

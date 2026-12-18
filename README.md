@@ -32,6 +32,7 @@ Text, links, files and whole folders go straight from one device to another over
 - **Finds devices on its own.** Open the app and nearby devices appear on the radar. No pairing codes to type and no setup. You can also scan another device's QR code with your phone, in One Drop or with the phone's own camera app (it opens One Drop through an `onedrop://` link), or connect by IP address.
 - **Any file, any size.** Send one file, many files or a whole folder with its structure. Files are streamed, so even very large ones keep memory use low.
 - **Text and links too.** Send a note or a link, and copy it on the other side with one tap.
+- **Several devices at once.** Pick more than one device (tap them under **Send to**, or Shift/⌘‑click them on the radar) and the same files or text go to each, side by side. Apps and browsers can be mixed.
 - **Private.** Every transfer is encrypted with TLS 1.3 over QUIC, and each device is identified by its certificate fingerprint. The first time you send to a device, you check that both screens show the same 6‑digit code before anything leaves, so you know you reached the right device.
 - **You stay in control.** Nothing is saved until the receiver taps Accept. Mark a device as trusted to accept from it automatically.
 - **Verified and resumable.** Every chunk is checked with a BLAKE3 hash. If the connection drops, the transfer picks up where it stopped.
@@ -113,6 +114,7 @@ Text, links, files and whole folders go straight from one device to another over
 ### Known limitations
 
 - **Phones** cannot choose a folder to send or change the save folder. On iOS, open received files from the Files app.
+- **Android to apps and browsers at once:** files picked on Android go to the apps you picked; send them to browsers on their own (Android hands out open files, not paths, so they cannot be read twice).
 - **QR scanning on Android** uses Google Play services. Phones without them can connect by address.
 - **Files from cloud apps on Android** (Drive, for example) that are not saved on the phone cannot be sent. Save them on the phone first.
 - **Real iPhones:** the iPhone app finds devices through the system's Bonjour service, which needs no special permission from Apple beyond Local Network access. It was tested against the other apps' mDNS on a Mac (set `ONEDROP_BONJOUR=1` to use it there too), but not yet on a real iPhone. Connecting by address or code works either way.
@@ -385,6 +387,6 @@ dist/                   finished builds (not in git)
 - [ ] **Phase 1: apps.** Done: macOS, Android and iOS apps with sending, receiving, progress and history; sending files picked on Android; QR connect on phones; menu bar and tray icon, notifications and keep-awake on computers; Android background transfers and sharing from other apps; iPhone discovery through Bonjour and a short background task; `onedrop://` links from the camera app. Next: testing on real iPhones, Windows and Linux.
 - [x] **Phase 2: website.** Browser to browser and browser to app over WebRTC, found through public Nostr relays, hosted on GitHub Pages.
 - [ ] **Phase 3: hardening.** Done: Android signing and signed desktop auto-update. Next: Apple and Windows signing, store releases, TCP fallback, network chaos tests.
-- [ ] **Phase 4: system integration.** Share sheet, Windows context menu, clipboard sync, several receivers at once.
+- [ ] **Phase 4: system integration.** Done: several receivers at once. Next: share sheet, Windows context menu, clipboard sync.
 
 The full plan is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#10-roadmap).

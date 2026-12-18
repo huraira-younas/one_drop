@@ -65,6 +65,7 @@ pub fn run() {
     let builder = builder
         .plugin(tauri_plugin_deep_link::init())
         .manage(websave::WebSaves::default())
+        .manage(websave::WebSources::default())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init());
@@ -136,6 +137,9 @@ pub fn run() {
             websave::web_save_abort,
             websave::web_open,
             websave::web_reveal,
+            websave::web_sources,
+            websave::web_read,
+            websave::web_sources_done,
         ])
         .build(tauri::generate_context!())
         .expect("error while starting One Drop")

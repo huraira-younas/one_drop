@@ -277,7 +277,8 @@ one_drop/
   - Signing/notarization, store releases, auto-update.
   - TCP fallback, chaos tests, crash reporting, i18n.
 - **Phase 4: OS integration**
-  - Share sheet/extension, Windows context menu, clipboard sync, several receivers.
+  - [x] Several receivers: one pick, the same send started to each picked device (apps through Rust, browsers through the browser engine, which reads the app's picked files through `web_sources` / `web_read`).
+  - Share sheet/extension, Windows context menu, clipboard sync.
 
 ---
 

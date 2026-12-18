@@ -922,6 +922,46 @@ h2 {
   border-color: var(--chip-on-bg);
 }
 
+.chip.sm {
+  height: 30px;
+  padding: 0 12px;
+  font-size: 13px;
+}
+
+/* The devices a send goes to, under the picked device. */
+.send-to {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.send-to > span {
+  margin-right: 2px;
+}
+
+/* Several devices picked: their count on the icon. */
+.tile.many {
+  position: relative;
+}
+
+.tile.many::after {
+  content: attr(data-count);
+  position: absolute;
+  right: -6px;
+  top: -6px;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--chip-on-bg);
+  color: var(--chip-on-text);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 20px;
+  text-align: center;
+}
+
 .radar-foot {
   display: flex;
   flex-wrap: wrap;
@@ -961,6 +1001,8 @@ h2 {
 }
 
 .trust {
+  flex: none;
+  white-space: nowrap;
   font-size: 12px;
   font-weight: 600;
   color: var(--lost);
@@ -1578,6 +1620,28 @@ textarea.input {
   height: 52px;
   padding: 0 16px;
   font-weight: 500;
+}
+
+.share-peer[aria-pressed='true'] {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+}
+
+/* A round check that fills in when the row is picked. */
+.share-peer .tick {
+  margin-left: auto;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  border: 2px solid var(--line);
+}
+
+.share-peer[aria-pressed='true'] .tick {
+  border-color: var(--chip-on-bg);
+  background: var(--chip-on-bg)
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Cpath d='M5 10.5l3.2 3L15 7' fill='none' stroke='white' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")
+    center / 16px no-repeat;
 }
 
 /* ---- scanning a QR code: the camera shows through the page ---- */
