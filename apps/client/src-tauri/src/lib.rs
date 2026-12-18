@@ -18,6 +18,32 @@ mod websave;
 
 use tauri::Manager;
 
+/// `onedrop://` links: from the camera app reading another device's QR
+/// code, on start or while running.
+fn links(app: &tauri::App) {
+    use tauri_plugin_deep_link::DeepLinkExt;
+    // Installers register the scheme; an AppImage or a copied .exe
+    // registers it here.
+    #[cfg(any(windows, target_os = "linux"))]
+    if let Err(err) = app.deep_link().register_all() {
+        tracing::warn!("registering onedrop:// links: {err}");
+    }
+    let open = |app: &tauri::AppHandle, urls: &[tauri::Url]| {
+        let engine = app.state::<std::sync::Arc<engine::Engine>>();
+        for url in urls {
+            engine.open_link(url.as_str());
+        }
+        #[cfg(desktop)]
+        tray::show(app);
+    };
+    let handle = app.handle().clone();
+    app.deep_link()
+        .on_open_url(move |event| open(&handle, &event.urls()));
+    if let Ok(Some(urls)) = app.deep_link().get_current() {
+        open(app.handle(), &urls);
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tracing_subscriber::fmt()
@@ -30,11 +56,15 @@ pub fn run() {
     let builder = tauri::Builder::default();
     // Opening One Drop again, while it runs in the tray, shows its window
     // instead of starting a second copy on the same identity.
+    // With its `deep-link` feature, a second copy opened by an `onedrop://`
+    // link hands the link to this one.
     #[cfg(desktop)]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
         tray::show(app);
     }));
     let builder = builder
+        .plugin(tauri_plugin_deep_link::init())
+        .manage(websave::WebSaves::default())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init());
@@ -47,7 +77,6 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .plugin(update::plugin())
         .manage(update::Found::default())
-        .manage(websave::WebSaves::default())
         // Closing the window keeps One Drop receiving in the tray.
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event
@@ -66,6 +95,7 @@ pub fn run() {
             app.manage(engine);
             #[cfg(desktop)]
             tray::install(app.handle());
+            links(app);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

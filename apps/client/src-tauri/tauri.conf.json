@@ -50,6 +50,10 @@
     }
   },
   "plugins": {
+    "deep-link": {
+      "mobile": [{ "scheme": ["onedrop"], "appLink": false }],
+      "desktop": { "schemes": ["onedrop"] }
+    },
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDgyMDRFRkZEQzU0RUMzNjkKUldScHcwN0YvZThFZ2c2S3plWU5QeFlmbUZQaERuVHJ4a3d5VldGRzF0TFd6cmFBaXdOaExNbzQK",
       "endpoints": [

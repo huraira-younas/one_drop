@@ -43,7 +43,7 @@
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>One Drop finds your other devices on this network and sends files straight to them.</string>
 	<key>NSCameraUsageDescription</key>
-	<string>One Drop uses the camera only to scan another device's QR code.</string>
+	<string>One Drop uses the camera only to scan another device&apos;s QR code.</string>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_onedrop._udp</string>
@@ -52,5 +52,16 @@
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>onedrop</string>
+			</array>
+			<key>CFBundleURLName</key>
+			<string>$(PRODUCT_BUNDLE_IDENTIFIER).onedrop</string>
+		</dict>
+	</array>
 </dict>
 </plist>

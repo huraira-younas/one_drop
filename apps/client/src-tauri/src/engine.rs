@@ -32,8 +32,8 @@ use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::{Notify, oneshot};
 
 use crate::model::{
-    Appearance, Dir, Item, Kind, Me, NetworkView, PairingView, PeerView, Settings, SettingsView,
-    SharedView, Snapshot, Status, TrustedDevice, Visibility,
+    Appearance, Dir, Item, Kind, Me, NetworkView, OpenedLink, PairingView, PeerView, Settings,
+    SettingsView, SharedView, Snapshot, Status, TrustedDevice, Visibility,
 };
 use crate::store;
 
@@ -106,6 +106,7 @@ struct State {
     /// device, with a number that changes when another share replaces it.
     shared: Option<(u32, Outgoing)>,
     shares: u32,
+    opened_link: Option<OpenedLink>,
 }
 
 struct Pairing {
@@ -677,6 +678,7 @@ impl Engine {
                 })
                 .collect(),
             shared: st.shared.as_ref().map(|(id, what)| shared_view(*id, what)),
+            opened_link: st.opened_link.clone(),
         };
         // Full texts stay here; the UI shows the preview and copies through
         // a command, so a few long texts cannot slow every refresh.
@@ -1785,6 +1787,48 @@ impl Engine {
     /// Adds a device by `ip`, `ip:port` or a `onedrop://` link; returns its
     /// peer id.
     pub fn add_address(&self, text: &str) -> Result<String> {
+        self.add_address_as(text, true)
+    }
+
+    /// Handles an `onedrop://` link the system opened One Drop with, for
+    /// example from the camera app reading another device's QR code. Any
+    /// app or web page can open such a link, so it only adds the device:
+    /// the code is still compared before the first send, and the link must
+    /// point into this network.
+    pub fn open_link(&self, url: &str) {
+        let result = (|| {
+            let rest = url
+                .trim()
+                .strip_prefix("onedrop://")
+                .ok_or_else(|| anyhow!("That link is not from One Drop"))?;
+            let host = rest.split(['?', '/']).next().unwrap_or_default();
+            let ip = host
+                .parse::<SocketAddr>()
+                .map(|a| a.ip())
+                .or_else(|_| host.parse::<IpAddr>())
+                .map_err(|_| anyhow!("That link has no device address"))?;
+            if !is_local(ip) {
+                bail!("That link points outside this network");
+            }
+            self.add_address_as(url, false)
+        })();
+        if let Err(err) = &result {
+            tracing::warn!("opening {url:?}: {err:#}");
+        }
+        self.update(|st| {
+            let id = st.opened_link.as_ref().map_or(1, |o| o.id.wrapping_add(1));
+            let (peer_id, error) = match result {
+                Ok(peer) => (Some(peer), None),
+                Err(err) => (None, Some(err.to_string())),
+            };
+            st.opened_link = Some(OpenedLink { id, peer_id, error });
+        });
+    }
+
+    /// `checked`: the text came from the user (typed, or read off the other
+    /// screen by the in-app scanner), so a fingerprint in it checks the
+    /// device. Links opened by the system do not.
+    fn add_address_as(&self, text: &str, checked: bool) -> Result<String> {
         let text = text.trim();
         let (addr_text, fingerprint) = match text.strip_prefix("onedrop://") {
             Some(rest) => {
@@ -1845,7 +1889,7 @@ impl Engine {
         });
         // A fingerprint read off the other screen (the QR link) checks the
         // device as well as comparing codes does.
-        if fingerprint.is_some() {
+        if fingerprint.is_some() && checked {
             self.mark_verified(id.clone());
         }
         Ok(id)

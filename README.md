@@ -29,7 +29,7 @@ Text, links, files and whole folders go straight from one device to another over
 
 ## Features
 
-- **Finds devices on its own.** Open the app and nearby devices appear on the radar. No pairing codes to type and no setup. You can also scan another device's QR code with your phone, or connect by IP address.
+- **Finds devices on its own.** Open the app and nearby devices appear on the radar. No pairing codes to type and no setup. You can also scan another device's QR code with your phone, in One Drop or with the phone's own camera app (it opens One Drop through an `onedrop://` link), or connect by IP address.
 - **Any file, any size.** Send one file, many files or a whole folder with its structure. Files are streamed, so even very large ones keep memory use low.
 - **Text and links too.** Send a note or a link, and copy it on the other side with one tap.
 - **Private.** Every transfer is encrypted with TLS 1.3 over QUIC, and each device is identified by its certificate fingerprint. The first time you send to a device, you check that both screens show the same 6‑digit code before anything leaves, so you know you reached the right device.
@@ -37,7 +37,7 @@ Text, links, files and whole folders go straight from one device to another over
 - **Verified and resumable.** Every chunk is checked with a BLAKE3 hash. If the connection drops, the transfer picks up where it stopped.
 - **Works offline.** Everything stays on your local network. No internet connection is needed.
 - **Clear progress.** Live speed and time left, pause, resume and cancel, plus a history of everything you sent and received.
-- **Keeps going in the background.** Closing the window leaves One Drop in the menu bar or system tray, so it can still receive, and it tells you with a notification when something arrives. Computers stay awake while files move, and Android keeps a transfer going when you switch apps.
+- **Keeps going in the background.** Closing the window leaves One Drop in the menu bar or system tray, so it can still receive, and it tells you with a notification when something arrives. Computers stay awake while files move, Android keeps a transfer going when you switch apps, and an iPhone gets about 30 more seconds to finish.
 - **Or just open a web page.** On a device without the app, open the [One Drop website](https://huraira-younas.github.io/one_drop/). Browsers on the same Wi‑Fi find each other and the app on their own, or connect with a short code from anywhere. Files go directly between the devices.
 - **Share from other apps.** On Android, pick One Drop in any app's Share menu, then pick the device.
 - **Light and dark.** Follows your system theme, with layouts made for desktop and phone.
@@ -117,7 +117,7 @@ Text, links, files and whole folders go straight from one device to another over
 - **Files from cloud apps on Android** (Drive, for example) that are not saved on the phone cannot be sent. Save them on the phone first.
 - **Real iPhones:** the iPhone app finds devices through the system's Bonjour service, which needs no special permission from Apple beyond Local Network access. It was tested against the other apps' mDNS on a Mac (set `ONEDROP_BONJOUR=1` to use it there too), but not yet on a real iPhone. Connecting by address or code works either way.
 - **The website** needs internet access to find devices; the files themselves go directly. Browser transfers do not resume after a dropped connection, and a browser can only send files picked or dropped on the page. See [the website's limits](docs/WEBSITE.md#limits).
-- **Background transfers on iPhone:** keep the app open until a transfer finishes. Android keeps going with a notification while you use other apps, but only for transfers that start while One Drop is on screen (Android does not let apps start this from the background), and Android 15 and later limit how long it runs each day.
+- **Background transfers on iPhone:** iOS gives a transfer about 30 seconds after you leave One Drop. A longer one pauses and picks up where it stopped when you open the app again. Android keeps going with a notification while you use other apps, but only for transfers that start while One Drop is on screen (Android does not let apps start this from the background), and Android 15 and later limit how long it runs each day.
 
 ## How it works
 
@@ -157,7 +157,7 @@ sequenceDiagram
 - **Marked as downloaded.** Received files carry the system's download mark (quarantine on macOS, Mark of the Web on Windows), so Gatekeeper or SmartScreen checks them before they run. **Open** shows apps, scripts and other files that can run code in their folder instead of starting them.
 - **Limits for strangers.** The receiver caps connections, waiting offers, names, offer sizes and timeouts, so a device on the same Wi‑Fi cannot freeze or fill it up. Trusted devices are not held back by these limits. Partial files nobody resumes are deleted after 7 days.
 - **Sharing on Android.** One Drop accepts files that other apps share with it, but never a link into its own storage, so an app cannot use a share to send away this phone's identity key or history. What is about to be sent is listed by name before you pick a device.
-- **QR codes.** A scanned code counts as checking the device, so it is only accepted when it points to an address on the local network.
+- **QR codes.** A code scanned in One Drop counts as checking the device, so it is only accepted when it points to an address on the local network. An `onedrop://` link opened by the system (from the camera app, but also any web page or app can open one) only adds the device: its code is still compared before the first send.
 - **Signed updates.** The desktop app installs only updates signed with the project's update key, and the signature names the version, so an old release cannot be passed off as new. The update check only asks GitHub which version is newest; it can be turned off in Settings.
 
 ### Website
@@ -382,7 +382,7 @@ dist/                   finished builds (not in git)
 ## Roadmap
 
 - [x] **Phase 0: core engine and CLI.** Discovery, encrypted QUIC transfers, chunk hashing and resume.
-- [ ] **Phase 1: apps.** Done: macOS, Android and iOS apps with sending, receiving, progress and history; sending files picked on Android; QR connect on phones; menu bar and tray icon, notifications and keep-awake on computers; Android background transfers and sharing from other apps. Next: iPhone background transfers, and testing the Windows and Linux builds.
+- [ ] **Phase 1: apps.** Done: macOS, Android and iOS apps with sending, receiving, progress and history; sending files picked on Android; QR connect on phones; menu bar and tray icon, notifications and keep-awake on computers; Android background transfers and sharing from other apps; iPhone discovery through Bonjour and a short background task; `onedrop://` links from the camera app. Next: testing on real iPhones, Windows and Linux.
 - [x] **Phase 2: website.** Browser to browser and browser to app over WebRTC, found through public Nostr relays, hosted on GitHub Pages.
 - [ ] **Phase 3: hardening.** Done: Android signing and signed desktop auto-update. Next: Apple and Windows signing, store releases, TCP fallback, network chaos tests.
 - [ ] **Phase 4: system integration.** Share sheet, Windows context menu, clipboard sync, several receivers at once.

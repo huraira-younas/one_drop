@@ -20,6 +20,19 @@ pub struct Snapshot {
     pub pairing: Vec<PairingView>,
     /// What another app shared with One Drop, waiting for a device.
     pub shared: Option<SharedView>,
+    /// The last `onedrop://` link the system opened One Drop with.
+    pub opened_link: Option<OpenedLink>,
+}
+
+/// What came of an `onedrop://` link, for the UI to show once.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenedLink {
+    /// Changes with every link, so the UI reacts to each one once.
+    pub id: u32,
+    /// The device the link points to, now on the list.
+    pub peer_id: Option<String>,
+    pub error: Option<String>,
 }
 
 /// Something another app shared with One Drop.

@@ -77,6 +77,8 @@ export function createMock() {
     shared: new URLSearchParams(location.search).has('share')
       ? { id: 1, label: '3 files', lines: ['IMG_2041.jpg', 'IMG_2042.jpg', 'Trip notes.pdf'] }
       : null,
+    // Add ?link to the address to see the app opened by an onedrop:// link.
+    openedLink: new URLSearchParams(location.search).has('link') ? { id: 1, peerId: 'owl', error: null } : null,
     // Add ?blocked to the address to see the local network warning.
     network: {
       listening: true,

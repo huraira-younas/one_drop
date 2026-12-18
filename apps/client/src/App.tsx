@@ -183,6 +183,19 @@ export function App() {
     ];
   }, []);
 
+  // An onedrop:// link (the camera app read another device's QR code):
+  // pick that device, once per link, even after a reload.
+  const link = snap?.openedLink;
+  useEffect(() => {
+    if (!link || sessionStorage.getItem('onedrop.link') === String(link.id)) return;
+    sessionStorage.setItem('onedrop.link', String(link.id));
+    if (link.peerId) {
+      setSelId(link.peerId);
+      setTab('nearby');
+      flash('Found the device. Send something to connect.');
+    } else if (link.error) flash(link.error);
+  }, [link, flash]);
+
   // The old page fades out, then the new one fades in from the top.
   useEffect(() => {
     if (tab === shown) return;
