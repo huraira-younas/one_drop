@@ -35,6 +35,8 @@ Text, links, files and whole folders go straight from one device to another over
 - **Verified and resumable.** Every chunk is checked with a BLAKE3 hash. If the connection drops, the transfer picks up where it stopped.
 - **Works offline.** Everything stays on your local network. No internet connection is needed.
 - **Clear progress.** Live speed and time left, pause, resume and cancel, plus a history of everything you sent and received.
+- **Keeps going in the background.** Closing the window leaves One Drop in the menu bar or system tray, so it can still receive, and it tells you with a notification when something arrives. Computers stay awake while files move, and Android keeps a transfer going when you switch apps.
+- **Share from other apps.** On Android, pick One Drop in any app's Share menu, then pick the device.
 - **Light and dark.** Follows your system theme, with layouts made for desktop and phone.
 - **Updates itself.** On desktop the app tells you when a new version is out and installs it with one click. The update must be signed with the project's key, so no one else can push one.
 
@@ -111,8 +113,7 @@ Text, links, files and whole folders go straight from one device to another over
 - **QR scanning on Android** uses Google Play services. Phones without them can connect by address.
 - **Files from cloud apps on Android** (Drive, for example) that are not saved on the phone cannot be sent. Save them on the phone first.
 - **Real iPhones:** discovery was tested only in the simulator. On a real iPhone, finding devices needs Apple's multicast entitlement or a native Bonjour bridge. Connecting by address does not.
-- **Background transfers:** keep the app open on phones until a transfer finishes.
-- **Desktop:** no menu bar icon, notifications or sleep prevention yet.
+- **Background transfers on iPhone:** keep the app open until a transfer finishes. Android keeps going with a notification while you use other apps.
 
 ## How it works
 
@@ -330,6 +331,8 @@ onedrop send --text "Meeting at 5, Room 3" --to "blue fox"
 
 - **macOS** asks for Local Network access the first time. If it is off, the app shows a banner with a button that opens System Settings.
 - **iOS** asks for Local Network access the first time.
+- **Android** asks to show notifications the first time files move; the notification is what lets a transfer go on while you use other apps. Scanning a QR code asks for the camera.
+- **Quitting on a computer:** closing the window keeps One Drop running so it can receive. Quit from the menu bar or tray icon (or with ⌘Q on a Mac).
 - **Firewalls** may ask to allow UDP port `47820`.
 - **A device does not appear?** Both devices must be on the same network, and some guest or public Wi‑Fi networks block devices from seeing each other. Try **Connect by address** or a phone hotspot.
 - **Android emulator:** the emulator sits behind its own NAT. To send to it from the Mac, forward a port and turn off the emulator's Wi‑Fi so replies take the forwarded path:
@@ -367,7 +370,7 @@ dist/                   finished builds (not in git)
 ## Roadmap
 
 - [x] **Phase 0: core engine and CLI.** Discovery, encrypted QUIC transfers, chunk hashing and resume.
-- [ ] **Phase 1: apps.** Done: macOS, Android and iOS apps with sending, receiving, progress and history; sending files picked on Android; QR connect on phones. Next: background transfers, menu bar icon, and testing the Windows and Linux builds.
+- [ ] **Phase 1: apps.** Done: macOS, Android and iOS apps with sending, receiving, progress and history; sending files picked on Android; QR connect on phones; menu bar and tray icon, notifications and keep-awake on computers; Android background transfers and sharing from other apps. Next: iPhone background transfers, and testing the Windows and Linux builds.
 - [ ] **Phase 2: website.** Browser to browser and browser to app over WebRTC, with a small signaling server.
 - [ ] **Phase 3: hardening.** Done: Android signing and signed desktop auto-update. Next: Apple and Windows signing, store releases, TCP fallback, network chaos tests.
 - [ ] **Phase 4: system integration.** Share sheet, Windows context menu, clipboard sync, several receivers at once.

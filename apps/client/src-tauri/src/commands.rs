@@ -103,6 +103,18 @@ fn pick(app: &AppHandle, folder: bool) -> Res<Option<Outgoing>> {
     Ok(Some(Outgoing::Paths(paths)))
 }
 
+/// Sends what another app shared with One Drop to a device.
+#[tauri::command]
+pub async fn send_shared(engine: Eng<'_>, peer_id: String) -> Res<String> {
+    engine.send_shared(&peer_id).map_err(msg)
+}
+
+#[tauri::command]
+pub async fn drop_shared(engine: Eng<'_>) -> Res<()> {
+    engine.drop_shared();
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn send_text(engine: Eng<'_>, peer_id: String, text: String) -> Res<String> {
     engine.send_to(&peer_id, Outgoing::Text(text)).map_err(msg)

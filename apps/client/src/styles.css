@@ -1537,6 +1537,23 @@ textarea.input {
   }
 }
 
+/* ---- sending something shared from another app ---- */
+
+.share-list {
+  display: grid;
+  gap: 8px;
+  max-height: 50vh;
+  overflow-y: auto;
+}
+
+.share-peer {
+  justify-content: flex-start;
+  gap: 12px;
+  height: 52px;
+  padding: 0 16px;
+  font-weight: 500;
+}
+
 /* ---- scanning a QR code: the camera shows through the page ---- */
 
 html.scanning,

@@ -18,6 +18,9 @@ pub struct Snapshot {
     /// Devices connecting to this one right now that may ask the user to
     /// compare the code first.
     pub pairing: Vec<PairingView>,
+    /// What another app shared with One Drop, waiting for a device: a
+    /// label such as "photo.jpg", "3 files" or "a link".
+    pub shared: Option<String>,
 }
 
 /// A device connecting to this one whose user may be comparing the code.

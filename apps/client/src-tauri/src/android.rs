@@ -27,7 +27,11 @@ pub fn init() -> TauriPlugin<Wry> {
 
 #[derive(Deserialize)]
 struct Picked {
+    #[serde(default)]
     files: Vec<PickedFile>,
+    /// Text shared from another app, when no files were.
+    #[serde(default)]
+    text: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -41,8 +45,12 @@ struct PickedFile {
 /// it off the async runtime.
 pub fn pick_files(app: &AppHandle) -> Result<Vec<OpenFile>> {
     let picked: Picked = app.state::<Native>().0.run_mobile_plugin("pickFiles", ())?;
-    Ok(picked
-        .files
+    Ok(adopt(picked.files))
+}
+
+/// Takes over descriptors the plugin opened.
+fn adopt(files: Vec<PickedFile>) -> Vec<OpenFile> {
+    files
         .into_iter()
         .filter(|f| f.fd >= 0)
         .map(|f| OpenFile {
@@ -51,7 +59,25 @@ pub fn pick_files(app: &AppHandle) -> Result<Vec<OpenFile>> {
             file: Arc::new(unsafe { File::from_raw_fd(f.fd) }),
             name: f.name,
         })
-        .collect())
+        .collect()
+}
+
+/// What another app shared with One Drop since the last call, if anything.
+pub fn take_shared(app: &AppHandle) -> Result<Option<crate::engine::Outgoing>> {
+    use crate::engine::Outgoing;
+    let shared: Picked = app
+        .state::<Native>()
+        .0
+        .run_mobile_plugin("takeShared", ())?;
+    let files = adopt(shared.files);
+    Ok(if !files.is_empty() {
+        Some(Outgoing::Open(files))
+    } else {
+        shared
+            .text
+            .filter(|t| !t.trim().is_empty())
+            .map(Outgoing::Text)
+    })
 }
 
 #[derive(Serialize)]
@@ -88,4 +114,17 @@ pub fn downloads_dir(app: &AppHandle) -> Option<std::path::PathBuf> {
     std::fs::write(&probe, b"").ok()?;
     let _ = std::fs::remove_file(&probe);
     Some(dir)
+}
+
+#[derive(Serialize)]
+struct Keep {
+    on: bool,
+}
+
+/// Starts or stops the foreground service that keeps transfers going.
+pub fn keep_running(app: &AppHandle, on: bool) -> Result<()> {
+    app.state::<Native>()
+        .0
+        .run_mobile_plugin::<serde::de::IgnoredAny>("keepRunning", Keep { on })?;
+    Ok(())
 }

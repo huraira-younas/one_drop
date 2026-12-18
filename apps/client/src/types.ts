@@ -106,6 +106,8 @@ export interface Snapshot {
   items: Item[];
   network: NetworkView;
   pairing: Pairing[];
+  /** What another app shared with One Drop, waiting for a device. */
+  shared: string | null;
 }
 
 /** A newer desktop version on GitHub. */

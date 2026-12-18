@@ -3,7 +3,7 @@ import type { Ctx } from './App';
 import { api } from './api';
 import { Icon } from './icons';
 import { ScanOverlay, scanQr } from './scan';
-import { label, sizeLabel } from './format';
+import { deviceIcon, label, sizeLabel } from './format';
 import type { Item, PairInfo, Pairing, Peer } from './types';
 
 /** A modal: a centred card on desktop, a bottom sheet on phones. Escape or
@@ -197,6 +197,47 @@ export function PairingDialog({ pairing, gone, close }: { pairing: Pairing; gone
       </button>
         </>
       )}
+    </Dialog>
+  );
+}
+
+/** Something shared from another app: pick the device to send it to. */
+export function ShareDialog({ ctx, label, close }: { ctx: Ctx; label: string; close: () => void }) {
+  const peers = ctx.snap.peers;
+  return (
+    <Dialog title="Send" close={close}>
+      {(dismiss) => {
+        const send = async (peer: Peer) => {
+          const id = await ctx.run(api.sendShared(peer.id));
+          if (id) {
+            ctx.flash(`Sending to ${peer.name}`);
+            dismiss();
+          }
+        };
+        return (
+          <>
+      <h2 className="ellipsis">Send {label}</h2>
+      {peers.length ? (
+        <div className="share-list">
+          {peers.map((p) => (
+            <button key={p.id} className="btn share-peer" onClick={() => send(p)}>
+              <Icon name={deviceIcon(p)} size={20} />
+              <span className="ellipsis">{p.name}</span>
+            </button>
+          ))}
+        </div>
+      ) : (
+        <p className="muted">Looking for devices on this Wi‑Fi. Open One Drop on the other device.</p>
+      )}
+      <button className="btn" onClick={() => ctx.open('pair')}>
+        Connect by address or QR code
+      </button>
+      <button className="btn ghost sm" onClick={dismiss}>
+        Cancel
+      </button>
+          </>
+        );
+      }}
     </Dialog>
   );
 }

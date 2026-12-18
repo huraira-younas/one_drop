@@ -74,6 +74,8 @@ pub struct Engine {
     next_id: AtomicU64,
     /// Starts mDNS browsing over, for when the network came back.
     rediscover: Notify,
+    /// Keeps the device awake while files move.
+    busy: crate::background::Busy,
 }
 
 #[derive(Default)]
@@ -100,6 +102,8 @@ struct State {
     /// Open files of outgoing items that have no paths, kept so a paused
     /// or broken send can go on; closed once the item is done or removed.
     opened: HashMap<String, Vec<OpenFile>>,
+    /// What another app shared with One Drop, until the user picks a device.
+    shared: Option<Outgoing>,
 }
 
 struct Pairing {
@@ -199,6 +203,7 @@ impl Engine {
             history_dirty: AtomicBool::new(false),
             next_id: AtomicU64::new(1),
             rediscover: Notify::new(),
+            busy: Default::default(),
         }))
     }
 
@@ -491,6 +496,10 @@ impl Engine {
             if n % 16 == 8 && self.history_dirty.swap(false, Ordering::Relaxed) {
                 self.save_history();
             }
+            if n.is_multiple_of(8) {
+                let busy = self.st().items.iter().any(|i| i.status == Status::Active);
+                self.busy.set(&self.app, busy);
+            }
             if self.dirty.swap(false, Ordering::Relaxed) {
                 let snapshot = self.snapshot();
                 if let Err(err) = self.app.emit("state", &snapshot) {
@@ -645,6 +654,13 @@ impl Engine {
                     code: p.code.clone(),
                 })
                 .collect(),
+            shared: st.shared.as_ref().map(|what| match what {
+                Outgoing::Open(files) if files.len() == 1 => files[0].name.clone(),
+                Outgoing::Open(files) => format!("{} files", files.len()),
+                Outgoing::Paths(paths) => format!("{} items", paths.len()),
+                Outgoing::Text(text) if text.trim().starts_with("http") => "a link".into(),
+                Outgoing::Text(_) => "a text".into(),
+            }),
         };
         // Full texts stay here; the UI shows the preview and copies through
         // a command, so a few long texts cannot slow every refresh.
@@ -752,12 +768,10 @@ impl Engine {
                 ..
             } => {
                 let id = transfer_id.to_hex();
-                self.update(|st| {
+                let received = self.update(|st| {
                     let stop = st.stopping.remove(&id);
                     st.meters.remove(&id);
-                    let Some(item) = item_mut(&mut st.items, &id) else {
-                        return;
-                    };
+                    let item = item_mut(&mut st.items, &id)?;
                     item.speed = 0.0;
                     item.code = None;
                     match result {
@@ -765,6 +779,7 @@ impl Engine {
                             set_status(item, Status::Done);
                             item.done_bytes = item.total_bytes;
                             item.error = None;
+                            return Some((item.name.clone(), item.peer_name.clone()));
                         }
                         Err(_) if stop == Some(Status::Cancelled) => {
                             set_status(item, Status::Cancelled);
@@ -791,8 +806,12 @@ impl Engine {
                             }
                         }
                     }
+                    None
                 });
                 self.history_dirty.store(true, Ordering::Relaxed);
+                if let Some((name, from)) = received {
+                    self.notify(&format!("Received {name}"), &format!("From {from}"));
+                }
             }
             Event::Connected {
                 peer,
@@ -853,6 +872,7 @@ impl Engine {
         respond: oneshot::Sender<bool>,
     ) {
         let peer_id = fingerprint.device_id().to_hex();
+        let peer_name = peer.name.clone();
         let mut item = Item {
             id: offer.transfer_id.to_hex(),
             dir: Dir::In,
@@ -961,7 +981,35 @@ impl Engine {
         }
         if ask {
             self.ask_attention();
+            self.notify(
+                &format!("{peer_name} wants to send you something"),
+                "Open One Drop to accept or decline.",
+            );
         }
+    }
+
+    /// A system notification, on computers, when One Drop is not in front.
+    fn notify(&self, title: &str, body: &str) {
+        #[cfg(desktop)]
+        {
+            use tauri_plugin_notification::NotificationExt;
+            let in_front = self.app.get_webview_window("main").is_some_and(|w| {
+                w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false)
+            });
+            if !in_front
+                && let Err(err) = self
+                    .app
+                    .notification()
+                    .builder()
+                    .title(title)
+                    .body(body)
+                    .show()
+            {
+                tracing::warn!("notification: {err}");
+            }
+        }
+        #[cfg(mobile)]
+        let _ = (title, body);
     }
 
     fn ask_attention(&self) {
@@ -1273,6 +1321,10 @@ impl Engine {
                     st.confirms.insert(id.to_owned(), (respond, device_id));
                 });
                 self.ask_attention();
+                self.notify(
+                    "Check the code",
+                    "Open One Drop and compare the code before anything is sent.",
+                );
             }
             Event::Connected {
                 peer,
@@ -1518,6 +1570,25 @@ impl Engine {
             }
         });
         self.history_dirty.store(true, Ordering::Relaxed);
+    }
+
+    /// Keeps what another app shared until the user picks a device.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub fn set_shared(&self, what: Outgoing) {
+        self.update(|st| st.shared = Some(what));
+        self.ask_attention();
+    }
+
+    /// Sends what was shared to a device.
+    pub fn send_shared(self: &Arc<Self>, peer_id: &str) -> Result<String> {
+        let what = self
+            .update(|st| st.shared.take())
+            .ok_or_else(|| anyhow!("Nothing is waiting to be sent"))?;
+        self.send_to(peer_id, what)
+    }
+
+    pub fn drop_shared(&self) {
+        self.update(|st| st.shared = None);
     }
 
     pub fn clear_history(&self) {

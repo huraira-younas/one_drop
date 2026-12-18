@@ -1,13 +1,18 @@
 package com.onedrop.client
 
+import android.Manifest
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
 import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
 import androidx.activity.result.ActivityResult
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import app.tauri.Logger
 import app.tauri.annotation.ActivityCallback
@@ -23,6 +28,11 @@ import java.io.File
 @InvokeArg
 class OpenFileArgs {
   lateinit var path: String
+}
+
+@InvokeArg
+class KeepArgs {
+  var on: Boolean = false
 }
 
 /**
@@ -51,30 +61,77 @@ class OneDropPlugin(private val activity: Activity) : Plugin(activity) {
 
   @ActivityCallback
   fun filesPicked(invoke: Invoke, result: ActivityResult) {
-    val files = JSArray()
     val data = result.data
+    val uris = mutableListOf<Uri>()
     if (result.resultCode == Activity.RESULT_OK && data != null) {
-      val uris = mutableListOf<Uri>()
       val clip = data.clipData
       if (clip != null) {
         for (i in 0 until clip.itemCount) uris.add(clip.getItemAt(i).uri)
       } else {
         data.data?.let { uris.add(it) }
       }
-      for (uri in uris) {
-        try {
-          val pfd = activity.contentResolver.openFileDescriptor(uri, "r") ?: continue
-          val file = JSObject()
-          file.put("name", displayName(uri))
-          file.put("fd", pfd.detachFd())
-          files.put(file)
-        } catch (e: Exception) {
-          Logger.error("cannot open a picked file: ${e.message}")
-        }
-      }
     }
     val ret = JSObject()
-    ret.put("files", files)
+    ret.put("files", open(uris))
+    invoke.resolve(ret)
+  }
+
+  /** Opens each file for reading; Rust takes over the descriptors. */
+  private fun open(uris: List<Uri>): JSArray {
+    val files = JSArray()
+    for (uri in uris) {
+      try {
+        val pfd = activity.contentResolver.openFileDescriptor(uri, "r") ?: continue
+        val file = JSObject()
+        file.put("name", displayName(uri))
+        file.put("fd", pfd.detachFd())
+        files.put(file)
+      } catch (e: Exception) {
+        Logger.error("cannot open a file: ${e.message}")
+      }
+    }
+    return files
+  }
+
+  // ---- sharing to One Drop from other apps ----
+
+  private var sharedIntent: Intent? = null
+
+  override fun onNewIntent(intent: Intent) {
+    if (isShare(intent)) sharedIntent = intent
+  }
+
+  private fun isShare(intent: Intent?) =
+    intent?.action == Intent.ACTION_SEND || intent?.action == Intent.ACTION_SEND_MULTIPLE
+
+  /** What another app shared with One Drop, once: open files, or text. */
+  @Command
+  fun takeShared(invoke: Invoke) {
+    val intent = sharedIntent ?: activity.intent.takeIf { isShare(it) }
+    sharedIntent = null
+    val ret = JSObject()
+    if (intent != null) {
+      // Never hand the same share over twice, even if the activity is made again.
+      if (isShare(activity.intent)) activity.intent = Intent(Intent.ACTION_MAIN)
+      val uris = mutableListOf<Uri>()
+      val clip = intent.clipData
+      if (clip != null) {
+        for (i in 0 until clip.itemCount) clip.getItemAt(i).uri?.let { uris.add(it) }
+      }
+      if (uris.isEmpty()) {
+        @Suppress("DEPRECATION")
+        when (intent.action) {
+          Intent.ACTION_SEND -> intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)?.let { uris.add(it) }
+          Intent.ACTION_SEND_MULTIPLE ->
+            intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)?.let { uris.addAll(it) }
+        }
+      }
+      if (uris.isNotEmpty()) {
+        ret.put("files", open(uris))
+      } else {
+        intent.getStringExtra(Intent.EXTRA_TEXT)?.let { ret.put("text", it) }
+      }
+    }
     invoke.resolve(ret)
   }
 
@@ -96,6 +153,35 @@ class OneDropPlugin(private val activity: Activity) : Plugin(activity) {
     @Suppress("DEPRECATION")
     ret.put("path", Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).absolutePath)
     invoke.resolve(ret)
+  }
+
+  private var askedForNotifications = false
+
+  /** Starts or stops the service that keeps transfers going. */
+  @Command
+  fun keepRunning(invoke: Invoke) {
+    val args = invoke.parseArgs(KeepArgs::class.java)
+    val service = Intent(activity, TransferService::class.java)
+    try {
+      if (args.on) {
+        // Android 13 and later show the service's notification only with
+        // this permission; the service runs either way. Ask once per run.
+        if (Build.VERSION.SDK_INT >= 33 && !askedForNotifications &&
+          ContextCompat.checkSelfPermission(activity, Manifest.permission.POST_NOTIFICATIONS) !=
+          PackageManager.PERMISSION_GRANTED
+        ) {
+          askedForNotifications = true
+          ActivityCompat.requestPermissions(activity, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+        }
+        ContextCompat.startForegroundService(activity, service)
+      } else {
+        activity.stopService(service)
+      }
+      invoke.resolve()
+    } catch (e: Exception) {
+      // Android may refuse to start it while the app is in the background.
+      invoke.reject(e.message ?: "Cannot keep the transfer running")
+    }
   }
 
   /** Opens a received file in another app. */

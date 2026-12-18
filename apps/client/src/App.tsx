@@ -7,7 +7,7 @@ import { Nearby } from './screens/Nearby';
 import { Transfers } from './screens/Transfers';
 import { History } from './screens/History';
 import { Settings } from './screens/Settings';
-import { ConfirmDialog, OfferDialog, PairDialog, PairingDialog, TextDialog } from './dialogs';
+import { ConfirmDialog, OfferDialog, PairDialog, PairingDialog, ShareDialog, TextDialog } from './dialogs';
 import { UpdateBanner, useUpdates, type Updates } from './updates';
 import { isLive, type Item, type Pairing, type Peer, type Snapshot } from './types';
 
@@ -412,7 +412,8 @@ export function App() {
       </nav>
 
       {/* One dialog at a time: the code check the user just started, then
-          an offer, then a device comparing codes. The others wait. */}
+          an offer, then a device comparing codes, then something shared
+          from another app. The others wait. */}
       {reviewing && !confirming && <OfferDialog ctx={ctx} item={reviewing} close={() => setReviewId(null)} />}
       {confirming && (
         <ConfirmDialog key={confirming.id} ctx={ctx} item={confirming} close={() => setConfirmId(null)} />
@@ -427,6 +428,9 @@ export function App() {
             setPairingKey(null);
           }}
         />
+      )}
+      {snap.shared && !confirming && !reviewing && !sheet && !pairingShown && (
+        <ShareDialog ctx={ctx} label={snap.shared} close={() => void ctx.run(api.dropShared())} />
       )}
       {sheet === 'text' && sel && <TextDialog ctx={ctx} peer={sel} close={() => setSheet(null)} />}
       {sheet === 'pair' && <PairDialog ctx={ctx} close={() => setSheet(null)} />}

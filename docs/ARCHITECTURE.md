@@ -138,7 +138,7 @@ If public Wi‑Fi uses "AP isolation" (devices cannot reach each other), the UI 
 - Reconnect and resume automatically when the network changes.
 
 **Mobile specifics**
-- **Android:** Rust cannot read `content://` URIs directly. The plugin opens a file descriptor and hands it to Rust. Long transfers run in a **foreground service** (`dataSync` type) with a notification. Received files go to `Download/One Drop`. *(Today: picked files are sent through `OneDropPlugin.kt`, which opens each with `ACTION_OPEN_DOCUMENT` and hands Rust the file descriptor; the core reads it at any offset like a path. Received files go to `Download/One Drop` on Android 11 and later and open in other apps through a `FileProvider`. The foreground service is not built yet.)*
+- **Android:** Rust cannot read `content://` URIs directly. The plugin opens a file descriptor and hands it to Rust. Long transfers run in a **foreground service** (`dataSync` type) with a notification. Received files go to `Download/One Drop`. *(Today: picked files are sent through `OneDropPlugin.kt`, which opens each with `ACTION_OPEN_DOCUMENT` and hands Rust the file descriptor; the core reads it at any offset like a path. Received files go to `Download/One Drop` on Android 11 and later and open in other apps through a `FileProvider`. While files move, `TransferService` runs as a `dataSync` foreground service with a notification and holds a partial wake lock and a Wi‑Fi lock. Files and text shared from other apps arrive through `ACTION_SEND` / `ACTION_SEND_MULTIPLE` and wait in the engine until the user picks a device.)*
 - **iOS:** apps are suspended quickly in the background. The plugin asks for extra time with `beginBackgroundTask`, and the UI says: "Keep the app open during large transfers." Received files go to the app's Documents folder (visible in the Files app) or to Photos. *(Today: Documents, with Files app sharing turned on.)*
 
 **Browser path: WebRTC DataChannel**
@@ -265,10 +265,11 @@ one_drop/
   - [x] Device list, sending files, folders and text, accept/decline with a verification code, progress, history.
   - [x] macOS Local Network permission check with a banner.
   - [ ] Windows and Linux builds.
-  - [ ] Desktop tray / menu bar, notifications, keep-awake.
+  - [x] Desktop tray / menu bar, notifications, keep-awake (`caffeinate` on macOS, `SetThreadExecutionState` on Windows, `systemd-inhibit` on Linux).
   - [x] QR connect from phones.
   - [x] Android file access (`content://`) and Downloads.
-  - [ ] Mobile native work: foreground service, iOS background task, Bonjour bridge or multicast entitlement for real iPhones.
+  - [x] Android foreground service and share target.
+  - [ ] Mobile native work: iOS background task, Bonjour bridge or multicast entitlement for real iPhones.
   - [ ] Tests on real phones.
 - **Phase 2: website**
   - Deploy the signaling server.

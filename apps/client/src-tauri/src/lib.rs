@@ -4,12 +4,15 @@
 
 #[cfg(target_os = "android")]
 mod android;
+mod background;
 mod commands;
 mod engine;
 #[cfg(target_os = "macos")]
 mod localnet;
 mod model;
 mod store;
+#[cfg(desktop)]
+mod tray;
 mod update;
 
 use tauri::Manager;
@@ -33,8 +36,16 @@ pub fn run() {
     let builder = builder.plugin(tauri_plugin_barcode_scanner::init());
     #[cfg(desktop)]
     let builder = builder
+        .plugin(tauri_plugin_notification::init())
         .plugin(update::plugin())
-        .manage(update::Found::default());
+        .manage(update::Found::default())
+        // Closing the window keeps One Drop receiving in the tray.
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                tray::hide(window);
+            }
+        });
 
     builder
         .setup(|app| {
@@ -42,6 +53,8 @@ pub fn run() {
             engine.apply_theme();
             engine.start();
             app.manage(engine);
+            #[cfg(desktop)]
+            tray::install(app.handle())?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -50,6 +63,8 @@ pub fn run() {
             commands::send_paths,
             commands::pick_and_send,
             commands::send_text,
+            commands::send_shared,
+            commands::drop_shared,
             commands::respond_offer,
             commands::pause_transfer,
             commands::resume_transfer,
@@ -73,6 +88,33 @@ pub fn run() {
             commands::pair_info,
             commands::add_address,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running One Drop");
+        .build(tauri::generate_context!())
+        .expect("error while starting One Drop")
+        .run(|_app, _event| {
+            // macOS: clicking the Dock icon brings the hidden window back.
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = _event {
+                tray::show(_app);
+            }
+            // Android: something shared from another app arrives on start,
+            // or when One Drop comes back to the front.
+            #[cfg(target_os = "android")]
+            if matches!(
+                _event,
+                tauri::RunEvent::Ready
+                    | tauri::RunEvent::WindowEvent {
+                        event: tauri::WindowEvent::Resumed,
+                        ..
+                    }
+            ) {
+                let app = _app.clone();
+                tauri::async_runtime::spawn_blocking(move || match android::take_shared(&app) {
+                    Ok(Some(what)) => app
+                        .state::<std::sync::Arc<engine::Engine>>()
+                        .set_shared(what),
+                    Ok(None) => {}
+                    Err(err) => tracing::warn!("reading a share: {err}"),
+                });
+            }
+        });
 }
