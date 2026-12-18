@@ -9,6 +9,8 @@
 //!
 //! Protocol details live in `docs/PROTOCOL.md` and the `onedrop-proto` crate.
 
+#[cfg(target_vendor = "apple")]
+mod bonjour;
 pub mod discovery;
 pub mod events;
 pub mod identity;

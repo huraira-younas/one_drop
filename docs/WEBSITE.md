@@ -29,9 +29,17 @@ encrypted with a key derived from that string, so the relays see only
 ciphertext and a topic hash:
 
 ```
-topic = sha256("onedrop-topic-v1:" + room)
-key   = HKDF-SHA256(ikm = room, salt = "onedrop-room-v1") → AES-256-GCM
+network room:
+  topic = sha256("onedrop-topic-v1:" + room)
+  key   = HKDF-SHA256(ikm = room, salt = "onedrop-room-v1") → AES-256-GCM
+code room:
+  64 bytes = PBKDF2-SHA256(room, salt = "onedrop-code-room-v1", 200,000 rounds)
+  topic = hex(first 32 bytes), key = last 32 bytes → AES-256-GCM
 ```
+
+Topics are public: anyone who subscribes to the relays sees them. The slow
+PBKDF2 step makes guessing a code from its topic take years instead of
+minutes; a network room's name, the public IP address, is no secret at all.
 
 - **Network room:** `v4:<public IPv4>` or `v6:<first 64 bits of the IPv6
   address>`. Devices behind the same router share it, so they find each
@@ -44,7 +52,8 @@ key   = HKDF-SHA256(ikm = room, salt = "onedrop-room-v1") → AES-256-GCM
 
 Events are Nostr kind `21050` (ephemeral: relays pass them on without keeping
 them), tagged `["x", topic]`, signed with a throwaway key made for each page
-load. Messages older than 60 seconds are dropped. The relays are listed in
+load. Messages older than 60 seconds are dropped, and so is an event whose id
+is not the hash of its contents, so one relay cannot hide another's copy. The relays are listed in
 `relay.ts`; a page uses all of them at once, so one relay being down changes
 nothing.
 
@@ -56,7 +65,12 @@ Inside a room:
 | `bye` | the page is closing |
 | `sig` | a WebRTC offer, answer or ICE candidate for one device |
 
-A device that is no longer heard from for 25 s leaves the radar.
+A device that is no longer heard from for 25 s leaves the radar. A `hello`
+is only a hint: names are cleaned of control, direction-changing and
+invisible characters, and a device proves its id only over a connection
+(below). A page keeps at most 256 devices and 32 connections, drops a
+connection that has not proven its id within 30 s, and starts one only for an
+offer.
 
 ## Identity and the code check
 
@@ -66,13 +80,15 @@ The device id is the first 32 hex digits of `sha256(public key)`.
 When two devices connect, each signs
 
 ```
-"onedrop-web-proof-v1\n" + both DTLS fingerprints (sorted) + "\n" + its own id
+"onedrop-web-proof-v2\n" + both DTLS fingerprints (sorted) + "\n" + its own id + "\n" + the other's id
 ```
 
 over the new connection's control channel. The other side checks the
 signature and that the key matches the id. The DTLS fingerprints tie the
 signature to this very connection, so a relay or anyone in the middle cannot
-pass off its own connection as the device.
+pass off its own connection as the device, and naming both ids means a proof
+cannot be sent back to the device that made it. Once proven, a connection
+takes no new offer (data channels need none), so its keys cannot change.
 
 Both screens then show the same 6-digit code:
 
@@ -127,6 +143,7 @@ characters) and that the sizes add up to what the offer said.
   mobile data behind strict NATs), the transfer fails; there is no relay
   (TURN) server.
 - Browser transfers do not resume after a dropped connection; send again.
+- A text can be up to about 60 KB; send a longer one as a file.
 - The app answers browsers only while it runs. On Linux, the system web view
   (WebKitGTK) may be built without WebRTC; the app then says so in Settings.
 - A browser cannot send files from a path or the share menu, only files picked
@@ -134,9 +151,15 @@ characters) and that the sizes add up to what the offer said.
 
 ## Privacy
 
-- Relays see when a device is online and the topic hash of its rooms, but not
-  room names, device names or anything else: those are encrypted with the
-  room key, and a throwaway relay key is used for each page load.
+- Relays see when a device is online, its IP address and the topic hash of
+  its rooms. A throwaway relay key is used for each page load.
+- A **network room** is like the local network itself: its key comes from the
+  public IP address, so a relay, or anyone who knows that address, can read
+  its messages (device names and connection set-up) and appear in it. That is
+  why a new device must be checked with the code before files move, and why
+  what was accepted is enforced: the file count, names and total size the
+  offer gave, with no more bytes in memory than a 16 MB window.
+- A **code room** stays private to people who know the code.
 - The STUN server sees the device's public IP address, as with any WebRTC
   call.
 - The app can turn this off: **Settings → Browsers**. It then uses no relays

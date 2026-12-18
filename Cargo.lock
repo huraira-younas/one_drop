@@ -3213,6 +3213,7 @@ dependencies = [
  "anyhow",
  "blake3",
  "fs4",
+ "libc",
  "mdns-sd",
  "onedrop-proto",
  "quinn",

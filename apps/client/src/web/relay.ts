@@ -16,7 +16,7 @@ export const RELAYS = [
   'wss://relay.primal.net',
   'wss://nostr.mom',
   'wss://relay.snort.social',
-  'wss://relay.damus.io',
+  'wss://relay.nostr.net',
 ];
 
 /** Ephemeral event kind (20000-29999): relays forward it and do not store it. */
@@ -156,6 +156,9 @@ export class Relays {
     const ev = msg[2] as NostrEvent;
     if (!ev || typeof ev.id !== 'string' || typeof ev.content !== 'string' || ev.kind !== KIND) return;
     if (this.seen.has(ev.id)) return;
+    // The id is the hash of the event, so one relay cannot send a changed
+    // copy under a real event's id and have the real one dropped as seen.
+    if (!Array.isArray(ev.tags) || sha256Hex(JSON.stringify([0, ev.pubkey, ev.created_at, ev.kind, ev.tags, ev.content])) !== ev.id) return;
     this.seen.add(ev.id);
     if (this.seen.size > 4000) this.seen = new Set([...this.seen].slice(-2000));
     // Our own events come back from every relay.

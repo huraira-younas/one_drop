@@ -44,9 +44,13 @@ fn msg(err: impl std::fmt::Display) -> String {
 pub async fn web_save_begin(
     engine: State<'_, Arc<Engine>>,
     saves: State<'_, WebSaves>,
+    total: u64,
 ) -> Res<u32> {
     let dir = engine.current_save_dir();
-    let inbox = WebInbox::new(&dir).map_err(msg)?;
+    let inbox = tauri::async_runtime::spawn_blocking(move || WebInbox::new(&dir, total))
+        .await
+        .map_err(msg)?
+        .map_err(msg)?;
     let mut s = lock(&saves);
     if s.inboxes.len() >= MAX_OPEN {
         return Err("Too many transfers from browsers at once".into());

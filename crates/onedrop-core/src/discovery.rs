@@ -5,7 +5,7 @@
 //! found here can be connected to with its fingerprint pinned.
 
 use std::collections::HashMap;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -36,16 +36,41 @@ pub enum PeerEvent {
     Lost(DeviceId),
 }
 
+/// Whether to use the system's Bonjour daemon instead of `mdns-sd`: always
+/// on iPhones (raw multicast needs an entitlement there), and on a Mac when
+/// `ONEDROP_BONJOUR` is set, to try it.
+#[cfg(target_vendor = "apple")]
+fn system_bonjour() -> bool {
+    cfg!(target_os = "ios")
+        || (cfg!(target_vendor = "apple") && std::env::var_os("ONEDROP_BONJOUR").is_some())
+}
+
 /// Keeps this device advertised until dropped.
 pub struct Advertiser {
-    daemon: ServiceDaemon,
-    fullname: String,
+    inner: AdInner,
+}
+
+enum AdInner {
+    Mdns {
+        daemon: ServiceDaemon,
+        fullname: String,
+    },
+    /// `None` only for a moment while it registers again.
+    #[cfg(target_vendor = "apple")]
+    Bonjour(Option<crate::bonjour::Advertiser>),
 }
 
 impl Drop for Advertiser {
     fn drop(&mut self) {
-        let _ = self.daemon.unregister(&self.fullname);
-        let _ = self.daemon.shutdown();
+        match &self.inner {
+            AdInner::Mdns { daemon, fullname } => {
+                let _ = daemon.unregister(fullname);
+                let _ = daemon.shutdown();
+            }
+            // Withdraws itself when dropped.
+            #[cfg(target_vendor = "apple")]
+            AdInner::Bonjour(_) => {}
+        }
     }
 }
 
@@ -62,11 +87,28 @@ pub fn advertise_with(
     port: u16,
     trusted_only: bool,
 ) -> Result<Advertiser> {
+    Ok(Advertiser {
+        inner: start_ad(device, fingerprint, port, trusted_only)?,
+    })
+}
+
+fn start_ad(
+    device: &DeviceInfo,
+    fingerprint: &Fingerprint,
+    port: u16,
+    trusted_only: bool,
+) -> Result<AdInner> {
+    #[cfg(target_vendor = "apple")]
+    if system_bonjour() {
+        let txt = crate::bonjour::txt_record(&props(device, fingerprint, trusted_only));
+        let ad = crate::bonjour::advertise(&instance_name(device), port, txt)?;
+        return Ok(AdInner::Bonjour(Some(ad)));
+    }
     let daemon = ServiceDaemon::new().context("starting mDNS")?;
     let info = service_info(device, fingerprint, port, trusted_only)?;
     let fullname = info.get_fullname().to_owned();
     daemon.register(info).context("registering mDNS service")?;
-    Ok(Advertiser { daemon, fullname })
+    Ok(AdInner::Mdns { daemon, fullname })
 }
 
 impl Advertiser {
@@ -80,31 +122,43 @@ impl Advertiser {
         port: u16,
         trusted_only: bool,
     ) -> Result<()> {
-        let info = service_info(device, fingerprint, port, trusted_only)?;
-        let fullname = info.get_fullname().to_owned();
-        if fullname != self.fullname {
-            let _ = self.daemon.unregister(&self.fullname);
+        match &mut self.inner {
+            AdInner::Mdns {
+                daemon,
+                fullname: old,
+            } => {
+                let info = service_info(device, fingerprint, port, trusted_only)?;
+                let fullname = info.get_fullname().to_owned();
+                if fullname != *old {
+                    let _ = daemon.unregister(old);
+                }
+                daemon.register(info).context("registering mDNS service")?;
+                *old = fullname;
+            }
+            #[cfg(target_vendor = "apple")]
+            AdInner::Bonjour(ad) => {
+                // Withdrawn first, so the new record does not clash with the
+                // old one's name. Browsers see it leave and come back.
+                drop(ad.take());
+                self.inner = start_ad(device, fingerprint, port, trusted_only)?;
+            }
         }
-        self.daemon
-            .register(info)
-            .context("registering mDNS service")?;
-        self.fullname = fullname;
         Ok(())
     }
 }
 
-fn service_info(
+fn instance_name(device: &DeviceInfo) -> String {
+    format!("{} {}", device.name, &device.id.to_hex()[..6])
+}
+
+fn props(
     device: &DeviceInfo,
     fingerprint: &Fingerprint,
-    port: u16,
     trusted_only: bool,
-) -> Result<ServiceInfo> {
-    let id = device.id.to_hex();
-    let instance = format!("{} {}", device.name, &id[..6]);
-    let host = format!("onedrop-{}.local.", &id[..12]);
-    let props: HashMap<String, String> = [
+) -> Vec<(&'static str, String)> {
+    vec![
         ("v", PROTOCOL_VERSION.to_string()),
-        ("id", id),
+        ("id", device.id.to_hex()),
         ("n", device.name.clone()),
         ("t", kind_str(device.kind).to_owned()),
         ("os", os_str(device.os).to_owned()),
@@ -114,14 +168,31 @@ fn service_info(
             if trusted_only { "trusted" } else { "all" }.to_owned(),
         ),
     ]
-    .into_iter()
-    .map(|(k, v)| (k.to_owned(), v))
-    .collect();
+}
+
+fn service_info(
+    device: &DeviceInfo,
+    fingerprint: &Fingerprint,
+    port: u16,
+    trusted_only: bool,
+) -> Result<ServiceInfo> {
+    let instance = instance_name(device);
+    let host = format!("onedrop-{}.local.", &device.id.to_hex()[..12]);
+    let props: HashMap<String, String> = props(device, fingerprint, trusted_only)
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v))
+        .collect();
     Ok(ServiceInfo::new(MDNS_SERVICE, &instance, &host, "", port, props)?.enable_addr_auto())
 }
 
 /// Listens for `duration` and returns the peers found, excluding `me`.
 pub async fn browse(duration: Duration, me: Option<DeviceId>) -> Result<Vec<Peer>> {
+    #[cfg(target_vendor = "apple")]
+    if system_bonjour() {
+        let mut peers = crate::bonjour::browse(duration, me).await?;
+        peers.sort_by(|a, b| a.device.name.cmp(&b.device.name));
+        return Ok(peers);
+    }
     let daemon = ServiceDaemon::new().context("starting mDNS")?;
     let events = daemon.browse(MDNS_SERVICE)?;
     let deadline = Instant::now() + duration;
@@ -151,6 +222,16 @@ pub async fn browse(duration: Duration, me: Option<DeviceId>) -> Result<Vec<Peer
 
 /// Browses until dropped, reporting peers as they come and go.
 pub struct Watcher {
+    inner: WatchInner,
+}
+
+enum WatchInner {
+    Mdns(MdnsWatcher),
+    #[cfg(target_vendor = "apple")]
+    Bonjour(crate::bonjour::Watcher),
+}
+
+struct MdnsWatcher {
     daemon: ServiceDaemon,
     events: mdns_sd::Receiver<ServiceEvent>,
     me: Option<DeviceId>,
@@ -159,7 +240,7 @@ pub struct Watcher {
     instances: HashMap<String, DeviceId>,
 }
 
-impl Drop for Watcher {
+impl Drop for MdnsWatcher {
     fn drop(&mut self) {
         let _ = self.daemon.stop_browse(MDNS_SERVICE);
         let _ = self.daemon.shutdown();
@@ -168,19 +249,37 @@ impl Drop for Watcher {
 
 /// Starts browsing for peers, leaving out `me`.
 pub fn watch(me: Option<DeviceId>) -> Result<Watcher> {
+    #[cfg(target_vendor = "apple")]
+    if system_bonjour() {
+        return Ok(Watcher {
+            inner: WatchInner::Bonjour(crate::bonjour::watch(me)?),
+        });
+    }
     let daemon = ServiceDaemon::new().context("starting mDNS")?;
     let events = daemon.browse(MDNS_SERVICE)?;
     Ok(Watcher {
-        daemon,
-        events,
-        me,
-        instances: HashMap::new(),
+        inner: WatchInner::Mdns(MdnsWatcher {
+            daemon,
+            events,
+            me,
+            instances: HashMap::new(),
+        }),
     })
 }
 
 impl Watcher {
-    /// The next change, or `None` once the mDNS daemon has stopped.
+    /// The next change, or `None` once discovery has stopped.
     pub async fn next(&mut self) -> Option<PeerEvent> {
+        match &mut self.inner {
+            WatchInner::Mdns(w) => w.next().await,
+            #[cfg(target_vendor = "apple")]
+            WatchInner::Bonjour(w) => w.next().await,
+        }
+    }
+}
+
+impl MdnsWatcher {
+    async fn next(&mut self) -> Option<PeerEvent> {
         loop {
             match self.events.recv_async().await.ok()? {
                 ServiceEvent::ServiceResolved(service) => {
@@ -209,23 +308,35 @@ impl Watcher {
 const MAX_ADDRS: usize = 8;
 
 fn parse(service: &mdns_sd::ResolvedService) -> Option<Peer> {
+    let addrs: Vec<Ipv4Addr> = service.get_addresses_v4().into_iter().collect();
+    peer_from(
+        |k| service.get_property_val_str(k),
+        service.get_port(),
+        &addrs,
+    )
+}
+
+/// A peer from its TXT record (`get` reads a key), port and addresses.
+pub(crate) fn peer_from<'a>(
+    get: impl Fn(&str) -> Option<&'a str>,
+    port: u16,
+    ips: &[Ipv4Addr],
+) -> Option<Peer> {
     // Devices on other protocol versions are still listed, so sending to
     // one explains that it needs an update instead of it being invisible.
-    let version: u16 = service.get_property_val_str("v")?.parse().ok()?;
+    let version: u16 = get("v")?.parse().ok()?;
     if version == 0 {
         return None;
     }
-    let fingerprint = Fingerprint::from_hex(service.get_property_val_str("fp")?).ok()?;
-    let id = DeviceId::from_hex(service.get_property_val_str("id")?).ok()?;
+    let fingerprint = Fingerprint::from_hex(get("fp")?).ok()?;
+    let id = DeviceId::from_hex(get("id")?).ok()?;
     if id != fingerprint.device_id() {
         return None;
     }
-    let port = service.get_port();
-    let mut addrs: Vec<SocketAddr> = service
-        .get_addresses_v4()
-        .into_iter()
+    let mut addrs: Vec<SocketAddr> = ips
+        .iter()
         .filter(|ip| !ip.is_loopback() && !ip.is_link_local())
-        .map(|ip| SocketAddr::new(IpAddr::V4(ip), port))
+        .map(|ip| SocketAddr::new(IpAddr::V4(*ip), port))
         .collect();
     addrs.sort();
     addrs.truncate(MAX_ADDRS);
@@ -234,9 +345,9 @@ fn parse(service: &mdns_sd::ResolvedService) -> Option<Peer> {
     }
     let mut device = DeviceInfo {
         id,
-        name: service.get_property_val_str("n").unwrap_or("").to_owned(),
-        kind: parse_kind(service.get_property_val_str("t").unwrap_or("")),
-        os: parse_os(service.get_property_val_str("os").unwrap_or("")),
+        name: get("n").unwrap_or("").to_owned(),
+        kind: parse_kind(get("t").unwrap_or("")),
+        os: parse_os(get("os").unwrap_or("")),
         app_version: String::new(),
     };
     device.sanitize();
@@ -244,7 +355,7 @@ fn parse(service: &mdns_sd::ResolvedService) -> Option<Peer> {
         device,
         fingerprint,
         addrs,
-        trusted_only: service.get_property_val_str("vis") == Some("trusted"),
+        trusted_only: get("vis") == Some("trusted"),
     })
 }
 
@@ -286,4 +397,41 @@ fn parse_os(s: &str) -> Os {
         "ios" => Os::Ios,
         _ => Os::Other,
     }
+}
+
+#[cfg(all(test, target_vendor = "apple"))]
+pub(crate) fn test_props(
+    device: &DeviceInfo,
+    fingerprint: &Fingerprint,
+) -> Vec<(&'static str, String)> {
+    props(device, fingerprint, false)
+}
+
+#[cfg(all(test, target_vendor = "apple"))]
+pub(crate) fn advertise_mdns_for_test(
+    device: &DeviceInfo,
+    fingerprint: &Fingerprint,
+    port: u16,
+) -> Result<Advertiser> {
+    let daemon = ServiceDaemon::new()?;
+    let info = service_info(device, fingerprint, port, false)?;
+    let fullname = info.get_fullname().to_owned();
+    daemon.register(info)?;
+    Ok(Advertiser {
+        inner: AdInner::Mdns { daemon, fullname },
+    })
+}
+
+#[cfg(all(test, target_vendor = "apple"))]
+pub(crate) fn watch_mdns_for_test() -> Result<Watcher> {
+    let daemon = ServiceDaemon::new()?;
+    let events = daemon.browse(MDNS_SERVICE)?;
+    Ok(Watcher {
+        inner: WatchInner::Mdns(MdnsWatcher {
+            daemon,
+            events,
+            me: None,
+            instances: HashMap::new(),
+        }),
+    })
 }

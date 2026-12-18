@@ -91,7 +91,7 @@ Discovery has layers. If one fails, the next one is tried:
 1. **mDNS / DNS-SD:** service `_onedrop._udp`. The TXT record carries the device id, name, device kind, protocol version, port and certificate fingerprint.
    - Desktop uses the Rust `mdns-sd` crate.
    - **Android** needs a `WifiManager.MulticastLock`; without it Android drops multicast packets. (Done: the app holds the lock while it runs.) A native `NsdManager` bridge is the fallback if `mdns-sd` is not enough on some phones.
-   - **iOS** needs `NSBonjourServices` and `NSLocalNetworkUsageDescription` in Info.plist (done). On real iPhones, raw multicast sockets need Apple's `com.apple.developer.networking.multicast` entitlement; otherwise discovery must go through a native `NWBrowser`/Bonjour bridge. The simulator does not enforce this.
+   - **iOS** needs `NSBonjourServices` and `NSLocalNetworkUsageDescription` in Info.plist (done). On real iPhones, raw multicast sockets need Apple's `com.apple.developer.networking.multicast` entitlement, so the iOS app does not use `mdns-sd`: `crates/onedrop-core/src/bonjour.rs` advertises and browses through the system's DNS-SD service (`DNSServiceRegister` / `Browse` / `Resolve` / `GetAddrInfo` in libSystem), which publishes the same `_onedrop._udp` records. (Done; on macOS it is used when `ONEDROP_BONJOUR` is set, and an ignored test checks that both sides see each other.)
 2. **UDP multicast announce** (own group and port), because some routers break mDNS. On iOS this also needs the multicast entitlement. **Request it early**; Apple's approval takes time. Until then, iOS relies on Bonjour. *(Planned.)*
 3. **Subnet scan fallback:** probe our port across the /24 range when multicast is blocked. *(Planned.)*
 4. **QR code:** the QR holds `ip:port` and the fingerprint. Scanning it connects directly, with MITM protection. Scanning with a phone camera is the easiest path. Phones scan it in **Connect a device** (the barcode-scanner plugin; on Android it uses Google Play services).
@@ -168,7 +168,7 @@ If public Wi‑Fi uses "AP isolation" (devices cannot reach each other), the UI 
 ## 6. Signaling (for the website and browser ↔ app)
 
 - Planned as an `axum` WebSocket server; built instead on **public Nostr relays**, so the website is only static files and there is no server to run.
-- Rooms: an automatic room per public IP (found with STUN), or a room per random code. The relays see a topic hash and AES-GCM ciphertext.
+- Rooms: an automatic room per public IP (found with STUN), or a room per random code. The relays see a topic hash and AES-GCM ciphertext; a network room's key comes from the public IP, so it is only as private as the network itself (see [WEBSITE.md](WEBSITE.md#privacy)).
 - **File data never touches a relay.**
 - The website (static React build) is served by GitHub Pages, built by `.github/workflows/pages.yml`.
 - No TURN relay, because the product is about "the same network". STUN only for public candidates.

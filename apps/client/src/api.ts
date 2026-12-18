@@ -36,8 +36,10 @@ function attachWeb(rust: Snapshot) {
   const renamed = web?.app?.name !== side.name;
   if (!web) web = new WebEngine(side);
   else web.app = side;
+  // The app's settings rule browsers too.
+  if (web.settings.autoAccept !== rust.settings.autoAccept) web.setSetting('autoAccept', rust.settings.autoAccept);
   if (web.settings.visibility !== rust.settings.visibility) web.setSetting('visibility', rust.settings.visibility);
-  else if (renamed) web.setSetting('name', side.name);
+  if (renamed) web.setSetting('name', side.name);
   web.hideApps = new Set(rust.peers.map((p) => p.id));
 }
 

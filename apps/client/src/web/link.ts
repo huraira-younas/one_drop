@@ -22,6 +22,8 @@ export type Ctl =
   /** The sender is comparing the code now: show it on this screen too. */
   | { t: 'check' };
 
+const UNPROVEN_MS = 30_000;
+
 const fingerprints = (sdp: string | undefined) =>
   [...(sdp ?? '').matchAll(/^a=fingerprint:(\S+ \S+)/gm)].map((m) => m[1].toLowerCase());
 
@@ -67,6 +69,11 @@ export class Link {
       const s = this.pc.connectionState;
       if (s === 'failed' || s === 'closed') this.close(new Error('The connection dropped'));
     };
+    // A connection that never proves who is on the other end is dropped, so
+    // half-made ones (a lost signal, or someone pretending) do not pile up.
+    setTimeout(() => {
+      if (!this.verified) this.close(new Error('Could not reach that device. Is it still open?'));
+    }, UNPROVEN_MS);
   }
 
   /** Lower id is "polite": it gives way when both sides offer at once. */
@@ -84,6 +91,9 @@ export class Link {
     try {
       if ('sdp' in data) {
         const offer = data.sdp.type === 'offer';
+        // Channels added later need no new negotiation, so an offer after
+        // the proof could only swap the connection's keys under it.
+        if (offer && this.verified) return;
         const collision = offer && (this.makingOffer || this.pc.signalingState !== 'stable');
         this.ignoreOffer = !this.polite && collision;
         if (this.ignoreOffer) return;
@@ -115,6 +125,7 @@ export class Link {
       } catch {
         return;
       }
+      if (!msg || typeof msg !== 'object') return;
       if (msg.t === 'id') void this.check(msg);
       else if (this.verified) this.on.message(this, msg);
     };
@@ -134,14 +145,15 @@ export class Link {
   }
 
   private async prove(ch: RTCDataChannel) {
-    const sig = await sign(this.me, proofText(this.fps(), this.me.id));
+    const sig = await sign(this.me, proofText(this.fps(), this.me.id, this.remoteId));
     if (ch.readyState === 'open') ch.send(JSON.stringify({ t: 'id', spki: b64(this.me.spki), sig }));
   }
 
   private async check(msg: Extract<Ctl, { t: 'id' }>) {
     if (this.verified) return;
     const fps = this.fps();
-    const id = await verify(msg.spki, msg.sig, proofText(fps, this.remoteId));
+    if (typeof msg.spki !== 'string' || typeof msg.sig !== 'string') return;
+    const id = await verify(msg.spki, msg.sig, proofText(fps, this.remoteId, this.me.id));
     if (id !== this.remoteId) return this.close(new Error('That device could not prove who it is'));
     const n = parseInt(sha256Hex(`onedrop-web-code-v1\n${[...fps].sort().join('\n')}\n${[this.me.id, this.remoteId].sort().join('\n')}`).slice(0, 12), 16);
     const code = String(n % 1_000_000).padStart(6, '0');
@@ -154,7 +166,12 @@ export class Link {
   ready(timeoutMs = 25_000): Promise<void> {
     this.start();
     const timer = new Promise<void>((_, fail) =>
-      setTimeout(() => fail(new Error('Could not reach that device. Is it still open?')), timeoutMs),
+      setTimeout(() => {
+        const err = new Error('Could not reach that device. Is it still open?');
+        // Closed, so the next try starts a fresh connection.
+        if (!this.verified) this.close(err);
+        fail(err);
+      }, timeoutMs),
     );
     return Promise.race([this.proven, timer]);
   }

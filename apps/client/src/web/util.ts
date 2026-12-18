@@ -58,3 +58,13 @@ export function save(k: string, v: unknown) {
 }
 
 export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** A name or label from another device, safe to show: no control,
+ *  direction-changing or invisible characters, spaces tidied, `max` long. */
+export function cleanLabel(text: unknown, max = 60): string {
+  return String(text ?? '')
+    .replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff\ufff9-\ufffb]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, max);
+}

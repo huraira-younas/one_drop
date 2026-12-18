@@ -246,8 +246,10 @@ export function zip(files: Saved[]): Blob {
 
 class AppInbox implements Inbox {
   private id: Promise<number>;
-  constructor() {
-    this.id = invoke<number>('web_save_begin');
+  constructor(total: number) {
+    this.id = invoke<number>('web_save_begin', { total });
+    // Reported by the first file() call.
+    this.id.catch(() => {});
   }
   async file(path: string, size: number): Promise<FileSink> {
     const file = await invoke<number>('web_save_file', { transfer: await this.id, path, size });
@@ -292,6 +294,6 @@ async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T
   return core.invoke<T>(cmd, args);
 }
 
-export function newInbox(tid: string): Inbox {
-  return inTauri ? new AppInbox() : new BrowserInbox(tid);
+export function newInbox(tid: string, total: number): Inbox {
+  return inTauri ? new AppInbox(total) : new BrowserInbox(tid);
 }

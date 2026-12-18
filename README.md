@@ -115,7 +115,7 @@ Text, links, files and whole folders go straight from one device to another over
 - **Phones** cannot choose a folder to send or change the save folder. On iOS, open received files from the Files app.
 - **QR scanning on Android** uses Google Play services. Phones without them can connect by address.
 - **Files from cloud apps on Android** (Drive, for example) that are not saved on the phone cannot be sent. Save them on the phone first.
-- **Real iPhones:** discovery was tested only in the simulator. On a real iPhone, finding devices needs Apple's multicast entitlement or a native Bonjour bridge. Connecting by address does not.
+- **Real iPhones:** the iPhone app finds devices through the system's Bonjour service, which needs no special permission from Apple beyond Local Network access. It was tested against the other apps' mDNS on a Mac (set `ONEDROP_BONJOUR=1` to use it there too), but not yet on a real iPhone. Connecting by address or code works either way.
 - **The website** needs internet access to find devices; the files themselves go directly. Browser transfers do not resume after a dropped connection, and a browser can only send files picked or dropped on the page. See [the website's limits](docs/WEBSITE.md#limits).
 - **Background transfers on iPhone:** keep the app open until a transfer finishes. Android keeps going with a notification while you use other apps, but only for transfers that start while One Drop is on screen (Android does not let apps start this from the background), and Android 15 and later limit how long it runs each day.
 
