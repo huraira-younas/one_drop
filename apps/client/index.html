@@ -23,44 +23,118 @@
         } catch (e) {}
         var dark = a === 'dark' || (a !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches);
         document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+        document.documentElement.classList.add('booting');
       })();
     </script>
     <style>
       html { background: #f5f7fb; }
       html[data-theme='dark'] { background: #0b1120; }
+      /* The splash: the mark springs in, the drop falls into it and Wi‑Fi
+         waves ripple out while the app starts. Then the mark flies into its
+         place in the header (src/splash.ts). Only transform and opacity
+         move. */
       #splash {
         position: fixed;
         inset: 0;
         z-index: 1000;
         display: grid;
         place-items: center;
+      }
+      #splash.out { pointer-events: none; }
+      #splash .sp-bg {
+        position: absolute;
+        inset: 0;
         background: #f5f7fb;
-        transition: opacity 220ms cubic-bezier(0.22, 1, 0.36, 1);
+        transition: opacity 420ms cubic-bezier(0.22, 1, 0.36, 1) 80ms;
       }
-      html[data-theme='dark'] #splash { background: #0b1120; }
-      #splash.out { opacity: 0; pointer-events: none; }
-      #splash svg {
-        width: 76px;
-        height: 76px;
-        border-radius: 18px;
-        box-shadow: 0 12px 32px #2563eb40;
-        animation: splash-in 420ms cubic-bezier(0.34, 1.5, 0.64, 1) both, splash-beat 1.6s ease-in-out 600ms infinite;
+      html[data-theme='dark'] #splash .sp-bg { background: #0b1120; }
+      #splash .sp-center {
+        position: relative;
+        display: grid;
+        justify-items: center;
+        gap: 18px;
       }
-      @keyframes splash-in { from { opacity: 0; transform: scale(0.86); } }
-      @keyframes splash-beat { 50% { transform: scale(0.95); } }
+      #splash .sp-mark {
+        position: relative;
+        width: 84px;
+        height: 84px;
+      }
+      #splash .sp-ring {
+        position: absolute;
+        inset: 0;
+        border-radius: 26px;
+        border: 2px solid #2563eb;
+        opacity: 0;
+        animation: sp-ring 1.8s cubic-bezier(0.22, 1, 0.36, 1) 520ms infinite;
+      }
+      #splash .sp-ring + .sp-ring { animation-delay: 1120ms; }
+      #splash .sp-logo {
+        position: relative;
+        display: block;
+        width: 84px;
+        height: 84px;
+        border-radius: 20px;
+        box-shadow: 0 14px 36px #2563eb47;
+        animation: sp-in 780ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+      }
+      #splash .sp-drop,
+      #splash .sp-wave {
+        transform-box: fill-box;
+        transform-origin: 50% 100%;
+      }
+      #splash .sp-drop { animation: sp-drop 720ms cubic-bezier(0.3, 0.7, 0.4, 1) 140ms both; }
+      #splash .sp-wave { transform-origin: 50% 50%; animation: sp-wave 560ms cubic-bezier(0.34, 1.56, 0.64, 1) 520ms both; }
+      #splash .sp-word {
+        font: 650 21px/1 -apple-system, BlinkMacSystemFont, 'Segoe UI Variable Display', 'Segoe UI', system-ui, sans-serif;
+        letter-spacing: -0.02em;
+        color: #0f172a;
+        animation: sp-word 620ms cubic-bezier(0.22, 1, 0.36, 1) 300ms both;
+      }
+      html[data-theme='dark'] #splash .sp-word { color: #e8ecf4; }
+      #splash.out .sp-bg,
+      #splash.out .sp-ring,
+      #splash.out .sp-word { opacity: 0; transition: opacity 220ms ease-out; animation: none; }
+      #splash.out .sp-bg { transition: opacity 420ms cubic-bezier(0.22, 1, 0.36, 1) 80ms; }
+      #splash.out.fade .sp-mark { opacity: 0; transform: scale(0.9); transition: opacity 260ms ease-out, transform 260ms ease-out; }
+      @keyframes sp-in { from { opacity: 0; transform: scale(0.5) rotate(-8deg); } }
+      @keyframes sp-drop {
+        0% { opacity: 0; transform: translateY(-70%) scale(0.9, 1.15); }
+        55% { opacity: 1; transform: translateY(0) scale(1.12, 0.86); }
+        75% { transform: scale(0.96, 1.05); }
+        100% { transform: none; }
+      }
+      @keyframes sp-wave { from { opacity: 0; transform: scale(0.4); } }
+      @keyframes sp-ring {
+        from { opacity: 0.55; transform: scale(1); }
+        to { opacity: 0; transform: scale(1.9); }
+      }
+      @keyframes sp-word { from { opacity: 0; transform: translateY(10px); } }
+      /* Until the splash leaves, the app waits behind it, so its own
+         entrance plays as the splash goes. */
+      html.booting #root * { animation-play-state: paused !important; }
       @media (prefers-reduced-motion: reduce) {
-        #splash svg { animation: none; }
+        #splash *, #splash { animation: none !important; transition: none !important; }
       }
     </style>
   </head>
   <body>
     <div id="splash" aria-hidden="true">
-      <svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
-        <rect width="100" height="100" rx="24" fill="#2563EB" />
-        <path d="M50 14C44 25 26 41 26 60a24 24 0 0 0 48 0C74 41 56 25 50 14z" fill="#FFFFFF" />
-        <circle cx="50" cy="67" r="5" fill="#2563EB" />
-        <path d="M40.81 59.29A12 12 0 0 1 59.19 59.29" fill="none" stroke="#2563EB" stroke-width="6" stroke-linecap="round" />
-      </svg>
+      <div class="sp-bg"></div>
+      <div class="sp-center">
+        <div class="sp-mark">
+          <i class="sp-ring"></i>
+          <i class="sp-ring"></i>
+          <svg class="sp-logo" viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
+            <rect width="100" height="100" rx="24" fill="#2563EB" />
+            <path class="sp-drop" d="M50 14C44 25 26 41 26 60a24 24 0 0 0 48 0C74 41 56 25 50 14z" fill="#FFFFFF" />
+            <g class="sp-wave">
+              <circle cx="50" cy="67" r="5" fill="#2563EB" />
+              <path d="M40.81 59.29A12 12 0 0 1 59.19 59.29" fill="none" stroke="#2563EB" stroke-width="6" stroke-linecap="round" />
+            </g>
+          </svg>
+        </div>
+        <div class="sp-word">One Drop</div>
+      </div>
     </div>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>

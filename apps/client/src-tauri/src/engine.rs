@@ -1813,12 +1813,18 @@ impl Engine {
     /// Matches the native window frame to the chosen theme.
     pub fn apply_theme(&self) {
         #[cfg(desktop)]
+        let theme = match self.st().settings.appearance {
+            Appearance::System => None,
+            Appearance::Light => Some(tauri::Theme::Light),
+            Appearance::Dark => Some(tauri::Theme::Dark),
+        };
+        // Quick Drop's frosted material follows the window's theme.
+        #[cfg(desktop)]
+        if let Some(panel) = self.app.get_webview_window(crate::panel::LABEL) {
+            let _ = panel.set_theme(theme);
+        }
+        #[cfg(desktop)]
         if let Some(window) = self.app.get_webview_window("main") {
-            let theme = match self.st().settings.appearance {
-                Appearance::System => None,
-                Appearance::Light => Some(tauri::Theme::Light),
-                Appearance::Dark => Some(tauri::Theme::Dark),
-            };
             let _ = window.set_theme(theme);
             // What shows before the page paints: the app's own background,
             // never a white flash in dark mode.

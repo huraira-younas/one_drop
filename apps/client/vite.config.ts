@@ -22,6 +22,10 @@ export default defineConfig({
   },
   envPrefix: ['VITE_', 'TAURI_ENV_*'],
   build: {
+    // The app also has Quick Drop, the menu bar panel; the website does not.
+    rollupOptions: process.env.TAURI_ENV_PLATFORM
+      ? { input: { main: 'index.html', panel: 'panel.html' } }
+      : undefined,
     target: process.env.TAURI_ENV_PLATFORM === 'windows' ? 'chrome105' : 'safari15',
     minify: !process.env.TAURI_ENV_DEBUG,
     sourcemap: !!process.env.TAURI_ENV_DEBUG,

@@ -53,10 +53,11 @@ Desktop apps check for updates and install signed ones themselves. Each release 
 - **Verified and resumable.** Every chunk is checked with a BLAKE3 hash. If the connection drops, the transfer picks up where it stopped.
 - **Works offline.** Everything stays on your local network. No internet connection is needed.
 - **Clear progress.** Live speed and time left, pause, resume and cancel, plus a history of everything you sent and received.
+- **Quick Drop from the menu bar.** On a Mac, click the One Drop icon in the menu bar; on Windows, click the tray icon. A small panel opens with the nearby devices: drop files on one and they go at once, without opening the main window. Click a device to choose files, or the bubble next to it to send text. New requests can be accepted there too. The panel stays open while you drag files from Finder or Explorer, and closes with Escape, another click on the icon, or when you move away after a drop. Right-click the icon for its menu; on Linux, choose **Quick Drop** from that menu.
 - **Keeps going in the background.** Closing the window leaves One Drop in the menu bar or system tray, so it can still receive, and it tells you with a notification when something arrives. Computers stay awake while files move, Android keeps a transfer going when you switch apps, and an iPhone gets about 30 more seconds to finish.
 - **Or just open a web page.** On a device without the app, open the [One Drop website](https://huraira-younas.github.io/one_drop/). Browsers on the same Wi‑Fi find each other and the app on their own, or connect with a short code from anywhere. Files go directly between the devices.
 - **Share from other apps.** On Android, pick One Drop in any app's Share menu, then pick the device. On a Mac, use **Open With → One Drop** in Finder or drop files on the Dock icon. On Windows, right-click files or folders and choose **Send with One Drop**. Starting the app with files or folders as arguments does the same on any computer.
-- **Light and dark.** Follows your system theme, with layouts made for desktop and phone.
+- **Light and dark.** Follows your system theme, with layouts made for desktop and phone. On computers the app uses the system's own font and controls, and Quick Drop sits on the system's frosted glass (Liquid Glass on macOS 26, acrylic on Windows). Screens and dialogs move with spring motion, and everything stays still if your system asks for reduced motion.
 - **Updates itself.** On desktop the app tells you when a new version is out and installs it with one click. The update must be signed with the project's key, so no one else can push one.
 
 ## Screenshots
@@ -363,7 +364,7 @@ onedrop send --text "Meeting at 5, Room 3" --to "blue fox"
 - **macOS** asks for Local Network access the first time. If it is off, the app shows a banner with a button that opens System Settings.
 - **iOS** asks for Local Network access the first time.
 - **Android** asks to show notifications the first time files move; the notification is what lets a transfer go on while you use other apps. Scanning a QR code asks for the camera.
-- **Quitting on a computer:** closing the window keeps One Drop running so it can receive. Quit from the menu bar or tray icon (or with ⌘Q on a Mac). Opening One Drop again brings the running window back, and a request from a new device brings it back by itself. On Linux the tray icon needs `libayatana-appindicator3` (GNOME also needs the AppIndicator extension); without the library, closing the window quits.
+- **Quitting on a computer:** closing the window keeps One Drop running so it can receive. Quit from the menu bar or tray icon (or with ⌘Q on a Mac). Opening One Drop again brings the running window back, and a request from a new device brings it back by itself. A left click on the icon opens Quick Drop; a right click shows the menu (**Quick Drop**, **Open One Drop**, **Quit**). On Linux the tray icon needs `libayatana-appindicator3` (GNOME also needs the AppIndicator extension); without the library, closing the window quits.
 - **Firewalls** may ask to allow One Drop, or UDP ports `47820` (transfers) and `47821` (finding devices).
 - **Windows Explorer menu:** One Drop adds **Send with One Drop** for the current user each time it starts. The `setup.exe` uninstaller removes it; after uninstalling the `.msi`, remove `HKEY_CURRENT_USER\Software\Classes\*\shell\OneDrop` and `...\Directory\shell\OneDrop` with Registry Editor if the entry stays.
 - **A device does not appear?** Both devices must be on the same network, and some guest or public Wi‑Fi networks block devices from seeing each other. One Drop also looks by broadcast and by asking every address of the local /24, so it can take up to 10 seconds on networks that block mDNS. If it still does not show, try **Connect by address** or a phone hotspot.
@@ -386,6 +387,7 @@ onedrop send --text "Meeting at 5, Room 3" --to "blue fox"
 apps/client/            React + TypeScript interface, shared by desktop, phone and the website
   src/                  screens, dialogs, styles, and the sample-data engine for the preview
   src/web/              the browser engine: relays, rooms, WebRTC, transfers
+  src/panel/            Quick Drop, the menu bar and tray panel (panel.html)
   src-tauri/            Tauri 2 app in Rust: engine, commands, settings, history
     gen/android/        Android project (Gradle)
     gen/apple/          iOS project (Xcode)

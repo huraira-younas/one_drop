@@ -170,8 +170,56 @@ async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
 const listeners = new Set<(s: Snapshot) => void>();
 const push = () => {
   const s = current();
-  if (s) listeners.forEach((cb) => cb(s));
+  if (!s) return;
+  listeners.forEach((cb) => cb(s));
+  toPanel(s);
 };
+
+// ---- Quick Drop ------------------------------------------------------------
+// The menu bar panel (panel.html) runs no engine of its own: this window
+// sends it every snapshot, browsers included, and sends what it asks for.
+
+let panelSeen = false;
+function toPanel(s: Snapshot) {
+  if (!panelSeen) return;
+  void import('@tauri-apps/api/event').then(({ emitTo }) => emitTo('panel', 'panel-state', s)).catch(() => {});
+}
+
+/** What Quick Drop may ask this window to do. */
+export type PanelAsk =
+  | { id: number; op: 'send'; ids: string[]; batch: Batch }
+  | { id: number; op: 'call'; cmd: string; args: Record<string, unknown> };
+
+/** Quick Drop asks only for these. */
+const PANEL_CALLS = new Set(['respond_offer', 'set_visibility', 'cancel_transfer', 'open_item', 'reveal_item', 'copy_text']);
+
+if (inTauri && !location.pathname.endsWith('panel.html')) {
+  void import('@tauri-apps/api/event').then(({ listen, emitTo }) => {
+    void listen('panel-hello', () => {
+      panelSeen = true;
+      const s = current();
+      if (s) void emitTo('panel', 'panel-state', s);
+    });
+    // Nothing is sent while the panel is closed.
+    void listen('panel-hidden', () => {
+      panelSeen = false;
+    });
+    // An open panel says hello again when this page (re)loads.
+    void emitTo('panel', 'panel-main-ready').catch(() => {});
+    void listen<PanelAsk>('panel-ask', async (e) => {
+      const ask = e.payload;
+      let reply: { id: number; value?: unknown; error?: string };
+      try {
+        if (ask.op === 'send') reply = { id: ask.id, value: await send(ask.ids, ask.batch) };
+        else if (PANEL_CALLS.has(ask.cmd)) reply = { id: ask.id, value: await call(ask.cmd, ask.args) };
+        else throw `Quick Drop cannot ${ask.cmd}`;
+      } catch (err) {
+        reply = { id: ask.id, error: errText(err) };
+      }
+      void emitTo('panel', 'panel-answer', reply);
+    });
+  });
+}
 
 let webSubscribed = false;
 function watchWeb() {
@@ -320,7 +368,8 @@ export type Batch =
   | { text: string }
   | { paths: string[] }
   | { files: PickedFile[] }
-  | { pick: { folder: boolean } }
+  /** `native`: always the system picker (Quick Drop asks from another window). */
+  | { pick: { folder: boolean; native?: boolean } }
   | { shared: number };
 
 /** How a send went for one device. */
@@ -408,7 +457,7 @@ function sendAll(peerIds: string[], b: Batch): Promise<SendResult[] | null> {
   const browsers = inTauri ? peerIds.filter(isWebId) : w ? peerIds : [];
   const apps = peerIds.filter((id) => !browsers.includes(id));
   // The file picker must open in the same turn as the click (no await before it).
-  if ('pick' in b && !apps.length && w) {
+  if ('pick' in b && !apps.length && w && !b.pick.native) {
     return pickFiles(b.pick.folder).then((files) =>
       files ? toBrowsers(browsers, (id) => w.sendFiles(id, files, b.pick.folder)) : null,
     );

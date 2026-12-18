@@ -31,6 +31,7 @@ Note: QUIC (like TCP) already retransmits lost packets. Our job is **application
 - A hash check (BLAKE3) for every chunk and every whole file.
 - History of what was sent and received. A choice of save folder.
 - Desktop: a tray / menu bar app that runs in the background, with notifications.
+- Desktop: **Quick Drop**, a panel under the menu bar or tray icon. Its page (`panel.html`) runs no engine: the main window's page sends it each snapshot (browsers included) over Tauri events (`panel-hello`, `panel-state`) and runs what it asks for (`panel-ask`, `panel-answer`). Files dropped on it are allowed through the same `WindowEvent::DragDrop` list as the main window. If the main page stays silent, it uses the app's own `state` events.
 - Mobile: progress in a notification during transfers (Android foreground service).
 - Manual connect by QR code or address when discovery fails.
 
@@ -264,6 +265,7 @@ one_drop/
   - [x] macOS Local Network permission check with a banner.
   - [x] Windows and Linux builds (built and released by CI; not yet tried on real machines).
   - [x] Desktop tray / menu bar, notifications, keep-awake (`caffeinate` on macOS, `SetThreadExecutionState` on Windows, `systemd-inhibit` on Linux).
+  - [x] Quick Drop panel from the menu bar or tray icon, on the system's frosted material (macOS, Windows).
   - [x] QR connect from phones.
   - [x] Android file access (`content://`) and Downloads.
   - [x] Android foreground service and share target.

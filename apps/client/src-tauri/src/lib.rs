@@ -12,6 +12,7 @@ mod explorer;
 #[cfg(target_os = "macos")]
 mod localnet;
 mod model;
+mod panel;
 mod store;
 #[cfg(desktop)]
 mod tray;
@@ -175,6 +176,11 @@ pub fn run() {
         .manage(EarlyPaths::default())
         // Closing the window keeps One Drop receiving in the tray.
         .on_window_event(|window, event| match event {
+            // ⌘W in Quick Drop only hides it.
+            tauri::WindowEvent::CloseRequested { api, .. } if window.label() == panel::LABEL => {
+                api.prevent_close();
+                panel::hide(window.app_handle());
+            }
             tauri::WindowEvent::CloseRequested { api, .. }
                 if window.try_state::<tray::Installed>().is_some() =>
             {
@@ -255,6 +261,8 @@ pub fn run() {
             websave::web_sources,
             websave::web_read,
             websave::web_sources_done,
+            panel::panel_hide,
+            panel::panel_open_main,
         ])
         .build(tauri::generate_context!())
         .expect("error while starting One Drop")

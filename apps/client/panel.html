@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Quick Drop</title>
+    <!-- Quick Drop, the panel under the menu bar or tray icon. Its theme and
+         material are set before anything paints. -->
+    <script>
+      (function () {
+        var a = 'system';
+        try {
+          a = JSON.parse(localStorage.getItem('onedrop.appearance')) || 'system';
+        } catch (e) {}
+        var root = document.documentElement;
+        var dark = a === 'dark' || (a !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches);
+        root.dataset.theme = dark ? 'dark' : 'light';
+        var ua = navigator.userAgent;
+        var os = /Mac/.test(ua) ? 'mac' : /Windows/.test(ua) ? 'win' : 'other';
+        root.dataset.os = os;
+        // The app draws the system's frosted material behind the page on
+        // macOS and Windows.
+        if ('__TAURI_INTERNALS__' in window && os !== 'other') root.classList.add('material');
+      })();
+    </script>
+  </head>
+  <body class="qd-page">
+    <div id="root"></div>
+    <script type="module" src="/src/panel/main.tsx"></script>
+  </body>
+</html>

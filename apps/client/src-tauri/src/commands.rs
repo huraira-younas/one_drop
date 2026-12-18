@@ -145,6 +145,8 @@ fn pick(app: &AppHandle, _folder: bool) -> Res<Option<Outgoing>> {
 
 #[cfg(not(target_os = "android"))]
 fn pick(app: &AppHandle, folder: bool) -> Res<Option<Outgoing>> {
+    #[cfg(desktop)]
+    let _lowered = crate::panel::Lowered::new(app);
     let picked = if folder {
         pick_folder(app, "Choose a folder to send")?.map(|p| vec![p])
     } else {
