@@ -203,7 +203,18 @@ export function PairingDialog({ pairing, gone, close }: { pairing: Pairing; gone
 
 /** Something shared from another app: pick the device to send it to. */
 export function ShareDialog({ ctx, label, close }: { ctx: Ctx; label: string; close: () => void }) {
-  const peers = ctx.snap.peers;
+  // Rows never move under a finger: devices keep the order they appeared
+  // in, new ones go last, and one that leaves stays as a disabled row.
+  const [rows, setRows] = useState<Peer[]>(ctx.snap.peers);
+  useEffect(() => {
+    setRows((prev) => {
+      const live = new Map(ctx.snap.peers.map((p) => [p.id, p]));
+      const kept = prev.map((p) => live.get(p.id) ?? p);
+      const added = ctx.snap.peers.filter((p) => !prev.some((q) => q.id === p.id));
+      return [...kept, ...added];
+    });
+  }, [ctx.snap.peers]);
+  const here = (p: Peer) => ctx.snap.peers.some((q) => q.id === p.id);
   return (
     <Dialog title="Send" close={close}>
       {(dismiss) => {
@@ -217,18 +228,18 @@ export function ShareDialog({ ctx, label, close }: { ctx: Ctx; label: string; cl
         return (
           <>
       <h2 className="ellipsis">Send {label}</h2>
-      {peers.length ? (
-        <div className="share-list">
-          {peers.map((p) => (
-            <button key={p.id} className="btn share-peer" onClick={() => send(p)}>
-              <Icon name={deviceIcon(p)} size={20} />
-              <span className="ellipsis">{p.name}</span>
-            </button>
-          ))}
-        </div>
-      ) : (
-        <p className="muted">Looking for devices on this Wi‑Fi. Open One Drop on the other device.</p>
-      )}
+      <div className="share-list">
+        {rows.map((p) => (
+          <button key={p.id} className="btn share-peer" disabled={!here(p)} onClick={() => send(p)}>
+            <Icon name={deviceIcon(p)} size={20} />
+            <span className="ellipsis">{p.name}</span>
+            {!here(p) && <span className="muted share-gone">Left</span>}
+          </button>
+        ))}
+        <p className="muted share-looking">
+          {rows.length ? 'Looking for more devices…' : 'Looking for devices on this Wi‑Fi. Open One Drop on the other device.'}
+        </p>
+      </div>
       <button className="btn" onClick={() => ctx.open('pair')}>
         Connect by address or QR code
       </button>

@@ -1541,14 +1541,30 @@ textarea.input {
 
 .share-list {
   display: grid;
+  align-content: start;
   gap: 8px;
-  max-height: 50vh;
+  /* A fixed height, so the sheet does not grow or shrink as devices come
+     and go and move a row under the user's finger. */
+  height: min(300px, 44vh);
   overflow-y: auto;
 }
 
+.share-gone {
+  margin-left: auto;
+  font-size: 13px;
+}
+
+.share-looking {
+  margin: 4px 2px 0;
+  font-size: 13px;
+}
+
 .share-peer {
+  display: flex;
+  align-items: center;
   justify-content: flex-start;
   gap: 12px;
+  min-width: 0;
   height: 52px;
   padding: 0 16px;
   font-weight: 500;
