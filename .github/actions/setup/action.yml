@@ -1,0 +1,40 @@
+name: Set up One Drop
+description: Rust from rust-toolchain.toml with a build cache, Node.js with the npm packages, and the Linux libraries Tauri needs.
+
+inputs:
+  cache-key:
+    description: Name of the Rust build cache, one per job.
+    required: true
+  linux-libraries:
+    description: Install the GTK and WebKit libraries that the desktop app needs on Linux.
+    default: 'true'
+
+runs:
+  using: composite
+  steps:
+    - name: Install Rust
+      shell: bash
+      # Installs the toolchain and targets pinned in rust-toolchain.toml.
+      run: rustup toolchain install || rustup show
+
+    - name: Cache Rust builds
+      uses: Swatinem/rust-cache@v2
+      with:
+        shared-key: ${{ inputs.cache-key }}
+
+    - name: Install Linux libraries
+      if: runner.os == 'Linux' && inputs.linux-libraries == 'true'
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev file
+
+    - name: Install Node.js
+      uses: actions/setup-node@v7
+      with:
+        node-version: 22
+        cache: npm
+
+    - name: Install npm packages
+      shell: bash
+      run: npm ci

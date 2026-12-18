@@ -5,8 +5,8 @@
     "apps/*"
   ],
   "scripts": {
-    "dev": "npm run tauri dev -w @onedrop/client",
-    "build": "npm run tauri build -w @onedrop/client",
+    "dev": "node scripts/app.mjs dev",
+    "build": "node scripts/app.mjs build",
     "web": "npm run dev:web -w @onedrop/client",
     "check": "npm run check -w @onedrop/client"
   },

@@ -14,7 +14,7 @@ Text, links, files and whole folders go straight from one device to another over
 ![React 19](https://img.shields.io/badge/React-19-149ECA?logo=react&logoColor=white)
 ![Status](https://img.shields.io/badge/status-in%20development-F59E0B)
 
-[Features](#features) · [Screenshots](#screenshots) · [How it works](#how-it-works) · [Build from source](#build-from-source) · [CLI](#command-line) · [Roadmap](#roadmap)
+[Features](#features) · [Screenshots](#screenshots) · [How it works](#how-it-works) · [Build from source](#build-from-source) · [Releasing](#releasing) · [CLI](#command-line) · [Roadmap](#roadmap)
 
 </div>
 
@@ -165,7 +165,7 @@ More detail: [Architecture](docs/ARCHITECTURE.md) · [Protocol](docs/PROTOCOL.md
 
 ## Build from source
 
-There is no published release yet.
+Ready-made apps for every platform are published on the [Releases page](https://github.com/huraira-younas/one_drop/releases) for each version tag (see [Releasing](#releasing)). To build them yourself:
 
 ### Requirements
 
@@ -173,7 +173,7 @@ There is no published release yet.
 |---|---|
 | Everything | [Rust](https://rustup.rs) (the pinned toolchain and mobile targets install themselves) and Node.js 22.12+ with npm |
 | macOS and iOS | Xcode. The first `tauri ios` run may also install `xcodegen` and `libimobiledevice` with Homebrew. |
-| Android | Android SDK and NDK, and JDK 21 |
+| Android | Android Studio with the Android SDK and NDK. JDK 17 or 21 (Android Studio's own JDK works). |
 
 ```bash
 git clone git@github.com:huraira-younas/one_drop.git
@@ -181,48 +181,47 @@ cd one_drop
 npm install
 ```
 
-### Desktop
+### Run
 
 ```bash
-npm run dev      # run the app; it reloads when the UI changes
-npm run build    # release bundle (.app and .dmg) in target/release/bundle
+npm run dev                  # desktop app; it reloads when the UI changes
+npm run dev android          # on a running Android emulator or a phone over USB
+npm run dev ios "iPhone 17"  # in the iOS Simulator
+npm run web                  # only the interface, on sample data, at http://localhost:1420
 ```
 
-### Browser preview
+In the browser preview, add `?phone` to the address to see the phone layout, or `?blocked` to see the Local Network warning.
+
+### Build
 
 ```bash
-npm run web      # the interface on sample data at http://localhost:1420
+npm run build                # desktop app for this computer (.dmg, .msi/.exe, .AppImage/.deb/.rpm)
+npm run build mac universal  # macOS app for both Apple silicon and Intel Macs
+npm run build apk            # Android APK for arm64 phones
+npm run build apk universal  # one APK for every CPU type: arm64, armv7, x86_64
+npm run build apk split      # one APK per CPU type
+npm run build aab            # Android App Bundle for Google Play
+npm run build ipa            # iPhone app, signed with your Apple Development certificate
+npm run build ipa unsigned   # unsigned .ipa, for AltStore or Sideloadly to sign with your Apple ID
+npm run build ios-sim        # app for the iOS Simulator
 ```
 
-Add `?phone` to the address to see the phone layout, or `?blocked` to see the Local Network warning.
+Finished files land in `dist/`, for example `dist/OneDrop-0.1.0-arm64.apk`. Builds are release builds; add `debug` for a debug build. The words also work as flags (`npm run build -- apk --split --release`), and any other flag goes on to the Tauri CLI. `npm run build help` lists everything.
 
-### Android
+The script finds the Android SDK, NDK and JDK by itself. Set `ANDROID_HOME`, `NDK_HOME` or `JAVA_HOME` to use others.
 
-Run these from `apps/client`:
+**Android signing.** Without a key of your own, release APKs are signed with the Android debug key, which is fine for installing on your own phones. For Google Play, create a key and put its details in `apps/client/src-tauri/gen/android/keystore.properties` (git ignores it):
 
-```bash
-export ANDROID_HOME="$HOME/Library/Android/sdk"
-export NDK_HOME="$ANDROID_HOME/ndk/<version>"
-export JAVA_HOME="<path to JDK 21>"
+```properties
+storeFile=/path/to/upload-key.jks
+storePassword=...
+keyAlias=upload
+keyPassword=...
 ```
 
-```bash
-npx tauri android dev                  # on a running emulator or a connected phone
-npx tauri android build --apk --debug
-```
+**iPhone signing.** `npm run build ipa` reads your team from the Apple Development certificate in your keychain, or from `APPLE_DEVELOPMENT_TEAM`. Xcode must also be signed in to that Apple account (Settings → Accounts), so it can make the provisioning profile. The `.ipa` installs on iPhones registered to that team. For TestFlight or the App Store, run `npm run build -- ipa --export-method app-store-connect`.
 
-The APK is written to `apps/client/src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk`.
-
-### iOS
-
-Run these from `apps/client`:
-
-```bash
-npx tauri ios dev "iPhone 17"                      # in the simulator
-npx tauri ios build --debug --target aarch64-sim
-```
-
-The app is written to `apps/client/src-tauri/gen/apple/build/arm64-sim/One Drop.app`. Install it with `xcrun simctl install booted <path>`.
+Install the simulator app with `xcrun simctl install booted dist/OneDrop-0.1.0-simulator.app`.
 
 ### Checks
 
@@ -231,6 +230,45 @@ cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 npm run check    # TypeScript
 ```
+
+## Releasing
+
+Push a version tag, and GitHub Actions does the rest:
+
+```bash
+git tag v0.2.0
+git push origin v0.2.0
+```
+
+The [release workflow](.github/workflows/release.yml) runs the tests first (TypeScript check, `cargo clippy`, `cargo test`). When they pass it builds every app side by side and publishes them as a GitHub release named after the tag. The version inside the apps comes from the tag, so `tauri.conf.json` does not need a bump. A tag with a dash, such as `v0.2.0-beta.1`, becomes a pre-release.
+
+| Platform | Built on | Files |
+|---|---|---|
+| macOS | macOS (Apple silicon) | `OneDrop-0.2.0-macos-universal.dmg`, for Apple silicon and Intel |
+| Windows | Windows | `OneDrop-0.2.0-windows-x64.msi` and `OneDrop-0.2.0-windows-x64-setup.exe` |
+| Linux | Ubuntu 22.04 | `.AppImage`, `.deb` and `.rpm` |
+| Android | Ubuntu | `OneDrop-0.2.0-universal.apk`, for every Android CPU type |
+| iOS | macOS | `OneDrop-0.2.0.ipa`, or `OneDrop-0.2.0-unsigned.ipa` without signing secrets |
+
+To try the pipeline without publishing, open **Actions → Release → Run workflow**. The files are attached to the run.
+
+### Signing secrets
+
+Every secret is optional. Without them the release still builds, with the drawbacks in the last column. Add them under **Settings → Secrets and variables → Actions**. Files go in as base64 text, for example `base64 -i upload-key.jks | pbcopy`.
+
+| Secrets | What they do | Without them |
+|---|---|---|
+| `ANDROID_KEYSTORE` (the `.jks` file), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD` | Sign the APK with your own key, so each release installs over the last one | A new throwaway key each release: people must uninstall before they update |
+| `APPLE_CERTIFICATE` (Developer ID `.p12`), `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD` (app-specific password), `APPLE_TEAM_ID` | Sign and notarize the macOS app | Signed ad hoc: people allow it once under System Settings → Privacy & Security |
+| `IOS_CERTIFICATE` (`.p12`), `IOS_CERTIFICATE_PASSWORD`, `IOS_MOBILE_PROVISION` (`.mobileprovision`), `APPLE_DEVELOPMENT_TEAM` | Sign the `.ipa` for the iPhones in the profile. The repository variable `IOS_EXPORT_METHOD` picks the export (default `release-testing`; `app-store-connect` for TestFlight) | An unsigned `.ipa`, which AltStore or Sideloadly can sign with your own Apple ID |
+
+Make an Android key once and keep it safe; a lost key means people must reinstall:
+
+```bash
+keytool -genkeypair -v -keystore upload-key.jks -alias upload -keyalg RSA -keysize 2048 -validity 10000
+```
+
+Windows builds are not code-signed yet, so SmartScreen may ask people to choose **More info → Run anyway**.
 
 ## Command line
 
@@ -300,6 +338,9 @@ crates/
   onedrop-cli/          the onedrop command: id, list, receive, send
 assets/brand/           app and tray icons (SVG)
 docs/                   architecture, protocol and README images
+scripts/app.mjs         the npm run dev / npm run build commands
+.github/workflows/      the release pipeline
+dist/                   finished builds (not in git)
 ```
 
 ## Roadmap

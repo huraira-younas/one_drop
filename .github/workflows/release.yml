@@ -1,0 +1,249 @@
+# Push a version tag to test, build and publish every app:
+#
+#   git tag v0.2.0 && git push origin v0.2.0
+#
+# The tests run first. When they pass, the macOS, Windows, Linux, Android and
+# iOS apps are built side by side and published as a GitHub release for the
+# tag. The version comes from the tag. Signing secrets are optional; see
+# "Releasing" in the README for what each one does.
+#
+# Run the workflow by hand from the Actions tab to build everything without
+# publishing. The files are then attached to the run.
+
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+
+env:
+  CARGO_TERM_COLOR: always
+  # v0.2.0 builds version 0.2.0. Runs by hand keep the version in tauri.conf.json.
+  ONEDROP_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+
+jobs:
+  test:
+    name: Tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check the tag
+        if: github.ref_type == 'tag'
+        run: |
+          if ! [[ "$ONEDROP_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Version tags look like v1.2.3 or v1.2.3-beta.1, not $ONEDROP_VERSION."
+            exit 1
+          fi
+
+      - uses: ./.github/actions/setup
+        with:
+          cache-key: test
+
+      # The app crate embeds the built interface, so it must exist before Rust compiles.
+      - name: Build the interface
+        run: npm run build:web -w @onedrop/client
+
+      - name: Type-check the interface
+        run: npm run check
+
+      - name: Lint
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test --workspace
+
+  desktop:
+    name: ${{ matrix.name }}
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS
+            runner: macos-latest
+            build: mac universal
+          - name: Windows
+            runner: windows-latest
+            build: windows
+          # The oldest Ubuntu image, so the AppImage runs on older Linux systems too.
+          - name: Linux
+            runner: ubuntu-22.04
+            build: linux
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/setup
+        with:
+          cache-key: ${{ matrix.name }}
+
+      # With a Developer ID certificate the app is signed and notarized. Without
+      # one it is signed ad hoc, and people open it from Privacy & Security.
+      - name: macOS signing
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [ -n "$APPLE_CERTIFICATE" ]; then
+            for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+              if [ -n "${!name}" ]; then echo "$name=${!name}" >> "$GITHUB_ENV"; fi
+            done
+          else
+            echo "APPLE_SIGNING_IDENTITY=-" >> "$GITHUB_ENV"
+            echo "::warning title=macOS signing::APPLE_CERTIFICATE is not set, so the macOS app is signed ad hoc and macOS will ask people to allow it."
+          fi
+
+      - name: Build
+        shell: bash
+        run: |
+          args="${{ matrix.build }}"
+          # Windows installers (.msi) only take numeric versions, so beta tags get the .exe installer only.
+          if [ "$RUNNER_OS" = Windows ] && [[ "$ONEDROP_VERSION" == *-* ]]; then
+            args="-- $args --bundles nsis"
+          fi
+          npm run build $args
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist-${{ matrix.name }}
+          path: dist/
+          if-no-files-found: error
+
+  android:
+    name: Android
+    needs: test
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      # Three Android targets in release mode need more room than the runner leaves free.
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: ./.github/actions/setup
+        with:
+          cache-key: android
+          linux-libraries: 'false'
+
+      # Phones only install an update signed with the same key, so releases need
+      # a fixed key. Without one the APK gets this runner's throwaway debug key.
+      - name: Android signing
+        env:
+          ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE" ]; then
+            echo "$ANDROID_KEYSTORE" | base64 --decode > "$RUNNER_TEMP/release.jks"
+            {
+              echo "storeFile=$RUNNER_TEMP/release.jks"
+              echo "storePassword=$ANDROID_KEYSTORE_PASSWORD"
+              echo "keyAlias=$ANDROID_KEY_ALIAS"
+              echo "keyPassword=${ANDROID_KEY_PASSWORD:-$ANDROID_KEYSTORE_PASSWORD}"
+            } > apps/client/src-tauri/gen/android/keystore.properties
+          else
+            echo "::warning title=Android signing::ANDROID_KEYSTORE is not set, so the APK is signed with a throwaway debug key. Phones cannot install a later release over it."
+          fi
+
+      - name: Build
+        run: npm run build apk universal
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist-Android
+          path: dist/
+          if-no-files-found: error
+
+  ios:
+    name: iOS
+    needs: test
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/setup
+        with:
+          cache-key: ios
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      # With a certificate and provisioning profile the .ipa is signed for the
+      # devices in that profile. Without them it is unsigned, for tools such as
+      # AltStore or Sideloadly that sign it with the user's own Apple ID.
+      - name: iOS signing
+        env:
+          IOS_CERTIFICATE: ${{ secrets.IOS_CERTIFICATE }}
+          IOS_CERTIFICATE_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
+          IOS_MOBILE_PROVISION: ${{ secrets.IOS_MOBILE_PROVISION }}
+          APPLE_DEVELOPMENT_TEAM: ${{ secrets.APPLE_DEVELOPMENT_TEAM }}
+          EXPORT_METHOD: ${{ vars.IOS_EXPORT_METHOD || 'release-testing' }}
+        run: |
+          if [ -n "$IOS_CERTIFICATE" ] && [ -n "$IOS_MOBILE_PROVISION" ] && [ -n "$APPLE_DEVELOPMENT_TEAM" ]; then
+            for name in IOS_CERTIFICATE IOS_CERTIFICATE_PASSWORD IOS_MOBILE_PROVISION APPLE_DEVELOPMENT_TEAM; do
+              echo "$name=${!name}" >> "$GITHUB_ENV"
+            done
+            echo "IPA_ARGS=-- ipa --export-method $EXPORT_METHOD" >> "$GITHUB_ENV"
+          else
+            echo "IPA_ARGS=ipa unsigned" >> "$GITHUB_ENV"
+            echo "::warning title=iOS signing::IOS_CERTIFICATE, IOS_MOBILE_PROVISION or APPLE_DEVELOPMENT_TEAM is not set, so the .ipa is unsigned."
+          fi
+
+      - name: Build
+        run: npm run build $IPA_ARGS
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist-iOS
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    name: Publish
+    needs: [desktop, android, ios]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: dist-*
+          merge-multiple: true
+          path: dist
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          ls -l dist
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            # A re-run of the same tag replaces the files.
+            gh release upload "$TAG" dist/* --clobber
+          else
+            flags=()
+            if [[ "$TAG" == *-* ]]; then flags+=(--prerelease); fi
+            gh release create "$TAG" dist/* --title "One Drop ${TAG#v}" --generate-notes --verify-tag "${flags[@]}"
+          fi
