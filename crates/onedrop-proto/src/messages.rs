@@ -1,0 +1,449 @@
+//! Messages sent on the control stream, the data-stream chunk header and the
+//! multicast announce.
+//!
+//! Wire-stability rule: never reorder fields or variants here; append only.
+
+use std::collections::HashSet;
+
+use serde::{Deserialize, Serialize};
+
+use crate::MAX_INLINE_TEXT;
+use crate::chunk::{ChunkRange, is_valid_chunk_size};
+use crate::ids::{DeviceId, Fingerprint, TransferId};
+use crate::path::{PathError, sanitize_rel_path};
+
+/// What kind of device a peer is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DeviceKind {
+    Desktop,
+    Mobile,
+    Web,
+    Cli,
+}
+
+/// A peer's operating system.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Os {
+    MacOs,
+    Windows,
+    Linux,
+    Android,
+    Ios,
+    Other,
+}
+
+/// How a peer describes itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceInfo {
+    pub id: DeviceId,
+    pub name: String,
+    pub kind: DeviceKind,
+    pub os: Os,
+    pub app_version: String,
+}
+
+/// First message on the control stream, sent by both sides.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hello {
+    pub protocol_version: u16,
+    pub device: DeviceInfo,
+}
+
+/// A sender's proposal to the receiver.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Offer {
+    pub transfer_id: TransferId,
+    pub payload: OfferPayload,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OfferPayload {
+    /// Short text, delivered inline.
+    Text { text: String },
+    /// Files and folders.
+    Files {
+        entries: Vec<OfferEntry>,
+        total_bytes: u64,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum EntryKind {
+    File,
+    /// A folder; sent so empty folders survive the transfer.
+    Dir,
+}
+
+/// One file or folder in an offer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OfferEntry {
+    pub file_id: u32,
+    /// Path relative to what the user picked, `/`-separated. Untrusted:
+    /// receivers must pass it through [`sanitize_rel_path`].
+    pub rel_path: String,
+    pub kind: EntryKind,
+    /// Bytes; always 0 for [`EntryKind::Dir`].
+    pub size: u64,
+    pub modified_unix_ms: Option<i64>,
+    pub mime: Option<String>,
+    pub chunk_size: u32,
+}
+
+/// The receiver's answer: the files it wants and the chunks it already has.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Accept {
+    pub transfer_id: TransferId,
+    /// Files not listed are skipped.
+    pub files: Vec<AcceptFile>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AcceptFile {
+    pub file_id: u32,
+    /// Chunks the receiver already holds (resume). Empty for a fresh file.
+    pub have: Vec<ChunkRange>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DeclineReason {
+    UserDeclined,
+    Busy,
+    NoSpace,
+    Unsupported,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Decline {
+    pub transfer_id: TransferId,
+    pub reason: DeclineReason,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CancelReason {
+    User,
+    Error,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Cancel {
+    pub transfer_id: TransferId,
+    pub reason: CancelReason,
+}
+
+/// A chunk failed its hash check; the sender must send it again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChunkNack {
+    pub transfer_id: TransferId,
+    pub file_id: u32,
+    pub index: u64,
+}
+
+/// The sender has sent every requested chunk of a file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileDone {
+    pub transfer_id: TransferId,
+    pub file_id: u32,
+    /// Root hash over all chunk hashes of the file.
+    pub root: [u8; 32],
+}
+
+/// Whether the receiver verified and saved a file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileResult {
+    pub transfer_id: TransferId,
+    pub file_id: u32,
+    pub ok: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ErrorCode {
+    IncompatibleVersion,
+    BadMessage,
+    UnknownTransfer,
+    NoSpace,
+    IoError,
+    Internal,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ErrorMsg {
+    pub code: ErrorCode,
+    pub message: String,
+}
+
+/// Everything that travels on the control stream.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Control {
+    Hello(Hello),
+    Offer(Offer),
+    Accept(Accept),
+    Decline(Decline),
+    Pause(TransferId),
+    Resume(TransferId),
+    Cancel(Cancel),
+    ChunkNack(ChunkNack),
+    FileDone(FileDone),
+    FileResult(FileResult),
+    TransferDone(TransferId),
+    Error(ErrorMsg),
+}
+
+/// Precedes every chunk's bytes on a data stream.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChunkHeader {
+    pub transfer_id: TransferId,
+    pub file_id: u32,
+    pub index: u64,
+    pub len: u32,
+    /// BLAKE3 of the chunk's bytes.
+    pub hash: [u8; 32],
+}
+
+/// Multicast discovery announce. See `frame::encode_announce`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Announce {
+    pub device: DeviceInfo,
+    /// The peer's QUIC port.
+    pub port: u16,
+    pub fingerprint: Fingerprint,
+    /// Asks listeners to answer with a unicast announce.
+    pub want_reply: bool,
+}
+
+/// Why an offer is malformed.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum OfferError {
+    #[error("offer has no entries")]
+    Empty,
+    #[error("inline text is longer than {max} bytes")]
+    TextTooLarge { max: usize },
+    #[error("file_id {0} appears more than once")]
+    DuplicateFileId(u32),
+    #[error("file_id {file_id} has invalid chunk size {chunk_size}")]
+    BadChunkSize { file_id: u32, chunk_size: u32 },
+    #[error("folder entry {0} has a non-zero size")]
+    DirWithSize(u32),
+    #[error("total_bytes does not match the sum of file sizes")]
+    TotalMismatch,
+    #[error("file_id {file_id} has an unsafe path: {source}")]
+    BadPath { file_id: u32, source: PathError },
+}
+
+impl Offer {
+    /// Checks an incoming offer before showing it to the user.
+    pub fn validate(&self) -> Result<(), OfferError> {
+        match &self.payload {
+            OfferPayload::Text { text } => {
+                if text.len() > MAX_INLINE_TEXT {
+                    return Err(OfferError::TextTooLarge {
+                        max: MAX_INLINE_TEXT,
+                    });
+                }
+                Ok(())
+            }
+            OfferPayload::Files {
+                entries,
+                total_bytes,
+            } => {
+                if entries.is_empty() {
+                    return Err(OfferError::Empty);
+                }
+                let mut seen = HashSet::with_capacity(entries.len());
+                let mut sum: u64 = 0;
+                for e in entries {
+                    if !seen.insert(e.file_id) {
+                        return Err(OfferError::DuplicateFileId(e.file_id));
+                    }
+                    sanitize_rel_path(&e.rel_path).map_err(|source| OfferError::BadPath {
+                        file_id: e.file_id,
+                        source,
+                    })?;
+                    match e.kind {
+                        EntryKind::Dir => {
+                            if e.size != 0 {
+                                return Err(OfferError::DirWithSize(e.file_id));
+                            }
+                        }
+                        EntryKind::File => {
+                            if !is_valid_chunk_size(e.chunk_size) {
+                                return Err(OfferError::BadChunkSize {
+                                    file_id: e.file_id,
+                                    chunk_size: e.chunk_size,
+                                });
+                            }
+                            sum = sum.checked_add(e.size).ok_or(OfferError::TotalMismatch)?;
+                        }
+                    }
+                }
+                if sum != *total_bytes {
+                    return Err(OfferError::TotalMismatch);
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::DEFAULT_CHUNK_SIZE;
+
+    fn tid() -> TransferId {
+        TransferId([7; 16])
+    }
+
+    fn file(file_id: u32, rel_path: &str, size: u64) -> OfferEntry {
+        OfferEntry {
+            file_id,
+            rel_path: rel_path.into(),
+            kind: EntryKind::File,
+            size,
+            modified_unix_ms: Some(1_766_000_000_000),
+            mime: None,
+            chunk_size: DEFAULT_CHUNK_SIZE,
+        }
+    }
+
+    fn files(entries: Vec<OfferEntry>) -> Offer {
+        let total_bytes = entries.iter().map(|e| e.size).sum();
+        Offer {
+            transfer_id: tid(),
+            payload: OfferPayload::Files {
+                entries,
+                total_bytes,
+            },
+        }
+    }
+
+    #[test]
+    fn valid_offers() {
+        let text = Offer {
+            transfer_id: tid(),
+            payload: OfferPayload::Text {
+                text: "hello".into(),
+            },
+        };
+        assert_eq!(text.validate(), Ok(()));
+
+        let mut dir = file(1, "album", 0);
+        dir.kind = EntryKind::Dir;
+        let offer = files(vec![
+            dir,
+            file(2, "album/a.jpg", 5_000_000),
+            file(3, "empty.txt", 0),
+        ]);
+        assert_eq!(offer.validate(), Ok(()));
+    }
+
+    #[test]
+    fn invalid_offers() {
+        let big = Offer {
+            transfer_id: tid(),
+            payload: OfferPayload::Text {
+                text: "x".repeat(MAX_INLINE_TEXT + 1),
+            },
+        };
+        assert!(matches!(
+            big.validate(),
+            Err(OfferError::TextTooLarge { .. })
+        ));
+
+        assert_eq!(files(vec![]).validate(), Err(OfferError::Empty));
+
+        let dup = files(vec![file(1, "a", 1), file(1, "b", 1)]);
+        assert_eq!(dup.validate(), Err(OfferError::DuplicateFileId(1)));
+
+        let evil = files(vec![file(1, "../../.ssh/authorized_keys", 1)]);
+        assert!(matches!(
+            evil.validate(),
+            Err(OfferError::BadPath { file_id: 1, .. })
+        ));
+
+        let mut odd = file(1, "a", 1);
+        odd.chunk_size = 1000;
+        assert!(matches!(
+            files(vec![odd]).validate(),
+            Err(OfferError::BadChunkSize { .. })
+        ));
+
+        let mut dir = file(1, "d", 10);
+        dir.kind = EntryKind::Dir;
+        assert_eq!(files(vec![dir]).validate(), Err(OfferError::DirWithSize(1)));
+
+        let mut wrong_total = files(vec![file(1, "a", 10)]);
+        if let OfferPayload::Files { total_bytes, .. } = &mut wrong_total.payload {
+            *total_bytes = 11;
+        }
+        assert_eq!(wrong_total.validate(), Err(OfferError::TotalMismatch));
+
+        let overflow = Offer {
+            transfer_id: tid(),
+            payload: OfferPayload::Files {
+                entries: vec![file(1, "a", u64::MAX), file(2, "b", 1)],
+                total_bytes: 0,
+            },
+        };
+        assert_eq!(overflow.validate(), Err(OfferError::TotalMismatch));
+    }
+
+    /// Variant indexes are the wire format. If this test fails, a variant was
+    /// inserted or reordered: move it to the end instead.
+    #[test]
+    fn control_variant_indexes_are_stable() {
+        let tag = |c: &Control| postcard::to_allocvec(c).unwrap()[0];
+        let t = tid();
+        assert_eq!(tag(&Control::Pause(t)), 4);
+        assert_eq!(tag(&Control::Resume(t)), 5);
+        assert_eq!(tag(&Control::TransferDone(t)), 10);
+        assert_eq!(
+            tag(&Control::Error(ErrorMsg {
+                code: ErrorCode::Internal,
+                message: String::new()
+            })),
+            11
+        );
+        assert_eq!(
+            tag(&Control::FileResult(FileResult {
+                transfer_id: t,
+                file_id: 0,
+                ok: true
+            })),
+            9
+        );
+    }
+
+    #[test]
+    fn control_roundtrip() {
+        let msgs = vec![
+            Control::Hello(Hello {
+                protocol_version: crate::PROTOCOL_VERSION,
+                device: DeviceInfo {
+                    id: DeviceId([1; 16]),
+                    name: "Blue Fox".into(),
+                    kind: DeviceKind::Desktop,
+                    os: Os::MacOs,
+                    app_version: "0.1.0".into(),
+                },
+            }),
+            Control::Offer(files(vec![file(1, "a.bin", 123)])),
+            Control::Accept(Accept {
+                transfer_id: tid(),
+                files: vec![AcceptFile {
+                    file_id: 1,
+                    have: vec![ChunkRange { start: 0, end: 3 }],
+                }],
+            }),
+            Control::FileDone(FileDone {
+                transfer_id: tid(),
+                file_id: 1,
+                root: [9; 32],
+            }),
+        ];
+        for m in msgs {
+            let bytes = postcard::to_allocvec(&m).unwrap();
+            let back: Control = postcard::from_bytes(&bytes).unwrap();
+            assert_eq!(back, m);
+        }
+    }
+}

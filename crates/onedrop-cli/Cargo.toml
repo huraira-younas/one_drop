@@ -1,0 +1,19 @@
+[package]
+name = "onedrop-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive", "env"] }
+dirs = "7.0.0"
+if-addrs = "0.16.0"
+onedrop-core = { path = "../onedrop-core" }
+onedrop-proto = { path = "../onedrop-proto" }
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "signal", "sync", "time"] }
+tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
+
+[[bin]]
+name = "onedrop"
+path = "src/main.rs"

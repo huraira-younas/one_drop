@@ -1,0 +1,25 @@
+[package]
+name = "onedrop-core"
+description = "One Drop engine: identity, QUIC transport, discovery and the transfer engine with resume."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+anyhow = "1.0.105"
+fs4 = "1.1.1"
+mdns-sd = "0.23.0"
+onedrop-proto = { path = "../onedrop-proto" }
+quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+rcgen = "0.14"
+ring = "0.17"
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "logging"] }
+serde.workspace = true
+thiserror.workspace = true
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "net", "fs", "io-util", "macros", "sync", "time"] }
+tracing = "0.1.45"
+x509-parser = "0.18.1"
+
+[dev-dependencies]
+tempfile = "3"

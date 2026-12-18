@@ -1,0 +1,13 @@
+[package]
+name = "onedrop-proto"
+description = "One Drop wire protocol: message types, framing and pure transfer logic (no IO)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+serde.workspace = true
+postcard.workspace = true
+blake3.workspace = true
+thiserror.workspace = true
