@@ -264,7 +264,7 @@ one_drop/
   - [x] Android app (tested on the emulator) and iOS app (tested in the simulator).
   - [x] Device list, sending files, folders and text, accept/decline with a verification code, progress, history.
   - [x] macOS Local Network permission check with a banner.
-  - [ ] Windows and Linux builds.
+  - [x] Windows and Linux builds (built and released by CI; not yet tried on real machines).
   - [x] Desktop tray / menu bar, notifications, keep-awake (`caffeinate` on macOS, `SetThreadExecutionState` on Windows, `systemd-inhibit` on Linux).
   - [x] QR connect from phones.
   - [x] Android file access (`content://`) and Downloads.
