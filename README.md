@@ -24,7 +24,7 @@ Text, links, files and whole folders go straight from one device to another over
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/nearby-dark.png">
-  <img alt="One Drop on macOS: nearby devices on a radar, with a send panel and live transfers" src="docs/images/nearby-light.png">
+  <img alt="One Drop on macOS: nearby devices on a radar, two of them picked to get the same files, with a send panel and live transfers" src="docs/images/nearby-light.png">
 </picture>
 
 ## Features
