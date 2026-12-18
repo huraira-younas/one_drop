@@ -240,6 +240,8 @@ pub enum OfferError {
     TextTooLarge { max: usize },
     #[error("file_id {0} appears more than once")]
     DuplicateFileId(u32),
+    #[error("file_id {0} has the same path as an earlier entry")]
+    DuplicatePath(u32),
     #[error("file_id {file_id} has invalid chunk size {chunk_size}")]
     BadChunkSize { file_id: u32, chunk_size: u32 },
     #[error("folder entry {0} has a non-zero size")]
@@ -283,15 +285,21 @@ impl Offer {
                     });
                 }
                 let mut seen = HashSet::with_capacity(entries.len());
+                let mut paths = HashSet::with_capacity(entries.len());
                 let mut sum: u64 = 0;
                 let mut chunks: u64 = 0;
                 for e in entries {
                     if !seen.insert(e.file_id) {
                         return Err(OfferError::DuplicateFileId(e.file_id));
                     }
-                    // Entries that end up on the same name (`A.txt` and
-                    // `a.txt` on a disk that ignores case) are allowed: the
-                    // receiver saves the later one under a numbered name.
+                    // The same path twice is a sender bug, and the two would
+                    // share one resume journal. Entries that only end up on
+                    // the same name (`A.txt` and `a.txt` on a disk that
+                    // ignores case) are allowed: the receiver saves the
+                    // later one under a numbered name.
+                    if !paths.insert(e.rel_path.as_str()) {
+                        return Err(OfferError::DuplicatePath(e.file_id));
+                    }
                     sanitize_rel_path(&e.rel_path).map_err(|source| OfferError::BadPath {
                         file_id: e.file_id,
                         source,
@@ -402,6 +410,9 @@ mod tests {
 
         let dup = files(vec![file(1, "a", 1), file(1, "b", 1)]);
         assert_eq!(dup.validate(), Err(OfferError::DuplicateFileId(1)));
+
+        let twice = files(vec![file(1, "a/b", 1), file(2, "a/b", 1)]);
+        assert_eq!(twice.validate(), Err(OfferError::DuplicatePath(2)));
 
         let evil = files(vec![file(1, "../../.ssh/authorized_keys", 1)]);
         assert!(matches!(

@@ -94,7 +94,7 @@ Discovery has layers. If one fails, the next one is tried:
    - **iOS** needs `NSBonjourServices` and `NSLocalNetworkUsageDescription` in Info.plist (done). On real iPhones, raw multicast sockets need Apple's `com.apple.developer.networking.multicast` entitlement; otherwise discovery must go through a native `NWBrowser`/Bonjour bridge. The simulator does not enforce this.
 2. **UDP multicast announce** (own group and port), because some routers break mDNS. On iOS this also needs the multicast entitlement. **Request it early**; Apple's approval takes time. Until then, iOS relies on Bonjour. *(Planned.)*
 3. **Subnet scan fallback:** probe our port across the /24 range when multicast is blocked. *(Planned.)*
-4. **QR code:** the QR holds `ip:port` and the fingerprint. Scanning it connects directly, with MITM protection. Scanning with a phone camera is the easiest path. *(The app shows the QR; phones cannot open it yet.)*
+4. **QR code:** the QR holds `ip:port` and the fingerprint. Scanning it connects directly, with MITM protection. Scanning with a phone camera is the easiest path. Phones scan it in **Connect a device** (the barcode-scanner plugin; on Android it uses Google Play services).
 5. **Manual address** as the last resort. *(Done.)*
 
 Online/offline: a heartbeat every 2–5 s. A device that is silent for 15 s leaves the list.
@@ -138,7 +138,7 @@ If public Wi‑Fi uses "AP isolation" (devices cannot reach each other), the UI 
 - Reconnect and resume automatically when the network changes.
 
 **Mobile specifics**
-- **Android:** Rust cannot read `content://` URIs directly. The plugin opens a file descriptor and hands it to Rust. Long transfers run in a **foreground service** (`dataSync` type) with a notification. Received files go to MediaStore/Downloads. *(Today: files picked on the phone cannot be sent yet, and received files stay in the app's own storage.)*
+- **Android:** Rust cannot read `content://` URIs directly. The plugin opens a file descriptor and hands it to Rust. Long transfers run in a **foreground service** (`dataSync` type) with a notification. Received files go to `Download/One Drop`. *(Today: picked files are sent through `OneDropPlugin.kt`, which opens each with `ACTION_OPEN_DOCUMENT` and hands Rust the file descriptor; the core reads it at any offset like a path. Received files go to `Download/One Drop` on Android 11 and later and open in other apps through a `FileProvider`. The foreground service is not built yet.)*
 - **iOS:** apps are suspended quickly in the background. The plugin asks for extra time with `beginBackgroundTask`, and the UI says: "Keep the app open during large transfers." Received files go to the app's Documents folder (visible in the Files app) or to Photos. *(Today: Documents, with Files app sharing turned on.)*
 
 **Browser path: WebRTC DataChannel**
@@ -266,8 +266,9 @@ one_drop/
   - [x] macOS Local Network permission check with a banner.
   - [ ] Windows and Linux builds.
   - [ ] Desktop tray / menu bar, notifications, keep-awake.
-  - [ ] QR connect from phones.
-  - [ ] Mobile native work: Android file access (`content://`) and Downloads, foreground service, iOS background task, Bonjour bridge or multicast entitlement for real iPhones.
+  - [x] QR connect from phones.
+  - [x] Android file access (`content://`) and Downloads.
+  - [ ] Mobile native work: foreground service, iOS background task, Bonjour bridge or multicast entitlement for real iPhones.
   - [ ] Tests on real phones.
 - **Phase 2: website**
   - Deploy the signaling server.

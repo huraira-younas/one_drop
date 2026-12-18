@@ -1529,6 +1529,71 @@ textarea.input {
   .toast {
     bottom: calc(100px + env(safe-area-inset-bottom));
   }
+
+  /* A sheet fills the bottom of the screen; a note there would cover it. */
+  body:has(.overlay) .toast {
+    top: calc(16px + env(safe-area-inset-top));
+    bottom: auto;
+  }
+}
+
+/* ---- scanning a QR code: the camera shows through the page ---- */
+
+html.scanning,
+html.scanning body {
+  background: transparent !important;
+}
+
+html.scanning #root {
+  visibility: hidden;
+}
+
+.scan-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: grid;
+  grid-template-rows: 1fr auto 1fr;
+  justify-items: center;
+  align-items: center;
+  padding: calc(24px + env(safe-area-inset-top)) 24px calc(24px + env(safe-area-inset-bottom));
+  color: #fff;
+}
+
+/* Above the frame's darkened surround. */
+.scan-hint,
+.scan-cancel {
+  position: relative;
+  z-index: 1;
+}
+
+.scan-hint {
+  align-self: end;
+  max-width: 280px;
+  margin: 0 0 24px;
+  padding: 10px 16px;
+  border-radius: 14px;
+  background: rgba(0, 0, 0, 0.55);
+  text-align: center;
+  font-weight: 500;
+}
+
+.scan-frame {
+  width: min(70vw, 280px);
+  aspect-ratio: 1;
+  border-radius: 24px;
+  /* Darkens everything around the frame. */
+  box-shadow:
+    0 0 0 3px #fff,
+    0 0 0 100vmax rgba(0, 0, 0, 0.45);
+}
+
+.scan-cancel {
+  align-self: start;
+  margin-top: 32px;
+  min-width: 140px;
+  background: #fff;
+  color: #0f172a;
 }
 
 /* ---- motion: only transform and opacity move, so it stays smooth ---- */

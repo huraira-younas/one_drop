@@ -2,6 +2,8 @@
 //! `apps/client/src` talks to [`engine::Engine`] through [`commands`] and
 //! hears back through the `state` event.
 
+#[cfg(target_os = "android")]
+mod android;
 mod commands;
 mod engine;
 #[cfg(target_os = "macos")]
@@ -25,6 +27,10 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init());
+    #[cfg(target_os = "android")]
+    let builder = builder.plugin(android::init());
+    #[cfg(mobile)]
+    let builder = builder.plugin(tauri_plugin_barcode_scanner::init());
     #[cfg(desktop)]
     let builder = builder
         .plugin(update::plugin())

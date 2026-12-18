@@ -48,8 +48,10 @@ export function History({ ctx }: { ctx: Ctx }) {
 
 function Row({ ctx, h }: { ctx: Ctx; h: Item }) {
   const { run } = ctx;
-  // Phones cannot open or show files in another app yet.
+  // Computers can open and show files. Android can open a received file in
+  // another app; it has no folder view, and iOS keeps files in the Files app.
   const files = ctx.snap.me.kind !== 'mobile';
+  const opens = files || ctx.snap.me.os === 'android';
   const out = h.dir === 'out';
   const ok = h.status === 'done';
   const size = h.kind === 'text' ? 'Text' : bytes(h.totalBytes);
@@ -73,7 +75,7 @@ function Row({ ctx, h }: { ctx: Ctx; h: Item }) {
           Copy
         </button>
       )}
-      {files && ok && !out && h.kind === 'file' && (
+      {opens && ok && !out && h.kind === 'file' && (
         <button
           className="btn sm"
           onClick={async () => {

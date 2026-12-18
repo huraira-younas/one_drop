@@ -18,7 +18,7 @@ use onedrop_core::discovery::{self, Advertiser, PeerEvent, kind_str, os_str};
 use onedrop_core::events::{self, Event, OfferContent, OfferSummary};
 use onedrop_core::net::{client_endpoint, server_endpoint};
 use onedrop_core::receive::{Receiver, ReceiverConfig, STALE_PARTIAL_AGE, clean_stale_partials};
-use onedrop_core::send::{Declined, Payload, SendOptions, send};
+use onedrop_core::send::{Declined, OpenFile, Payload, SendOptions, send};
 use onedrop_core::{APP_VERSION, Identity, local_device_info};
 use onedrop_proto::sas::format_code;
 use onedrop_proto::text::{MAX_NAME_CHARS, clean_label};
@@ -97,6 +97,9 @@ struct State {
     /// Devices connecting to this one, by device id, until their offer
     /// arrives or they leave.
     pairing: HashMap<String, Pairing>,
+    /// Open files of outgoing items that have no paths, kept so a paused
+    /// or broken send can go on; closed once the item is done or removed.
+    opened: HashMap<String, Vec<OpenFile>>,
 }
 
 struct Pairing {
@@ -151,6 +154,8 @@ impl Meter {
 #[derive(Debug, Clone)]
 pub enum Outgoing {
     Paths(Vec<PathBuf>),
+    /// Files already open, such as those a phone's file picker hands over.
+    Open(Vec<OpenFile>),
     Text(String),
 }
 
@@ -1126,8 +1131,34 @@ impl Engine {
                 }
                 item.sources = paths.clone();
             }
+            Outgoing::Open(files) => {
+                ensure!(!files.is_empty(), "Nothing to send");
+                let sizes: u64 = files
+                    .iter()
+                    .filter_map(|f| f.file.metadata().ok())
+                    .map(|m| m.len())
+                    .sum();
+                if let [file] = files.as_slice() {
+                    item.name = file.name.clone();
+                    item.count = 1;
+                } else {
+                    item.kind = Kind::Files;
+                    item.name = format!("{} items", files.len());
+                    item.count = clamp_u32(files.len() as u64);
+                }
+                item.total_bytes = sizes;
+            }
         }
-        self.update(|st| st.items.insert(0, item));
+        let opened = match &what {
+            Outgoing::Open(files) => Some(files.clone()),
+            _ => None,
+        };
+        self.update(|st| {
+            if let Some(files) = opened {
+                st.opened.insert(id.clone(), files);
+            }
+            st.items.insert(0, item);
+        });
         self.launch_send(id.clone(), peer_id, what)?;
         Ok(id)
     }
@@ -1141,6 +1172,7 @@ impl Engine {
             .ok_or_else(|| anyhow!("That device is not around any more"))?;
         let payload = match what {
             Outgoing::Paths(paths) => Payload::Paths(paths),
+            Outgoing::Open(files) => Payload::Open(files),
             Outgoing::Text(text) => Payload::Text(text),
         };
         let engine = self.clone();
@@ -1321,6 +1353,7 @@ impl Engine {
             item.code = None;
             match result {
                 Ok(total) => {
+                    st.opened.remove(id);
                     set_status(item, Status::Done);
                     item.total_bytes = total;
                     item.done_bytes = total;
@@ -1401,8 +1434,12 @@ impl Engine {
                     item.peer_name
                 );
             }
-            let what = match item.kind {
-                Kind::Text => Outgoing::Text(item.text.clone().unwrap_or_default()),
+            let what = match (item.kind, st.opened.get(id)) {
+                (Kind::Text, _) => Outgoing::Text(item.text.clone().unwrap_or_default()),
+                (_, Some(files)) => Outgoing::Open(files.clone()),
+                _ if item.sources.is_empty() => {
+                    bail!("Choose the files again to send them; what arrived already is kept")
+                }
                 _ => Outgoing::Paths(item.sources.clone()),
             };
             (item.peer_id.clone(), what)
@@ -1474,12 +1511,21 @@ impl Engine {
 
     /// Removes a finished item from History.
     pub fn remove(&self, id: &str) {
-        self.update(|st| st.items.retain(|i| i.id != id || i.status.is_running()));
+        self.update(|st| {
+            st.items.retain(|i| i.id != id || i.status.is_running());
+            if !st.items.iter().any(|i| i.id == id) {
+                st.opened.remove(id);
+            }
+        });
         self.history_dirty.store(true, Ordering::Relaxed);
     }
 
     pub fn clear_history(&self) {
-        self.update(|st| st.items.retain(|i| i.status.is_live()));
+        self.update(|st| {
+            st.items.retain(|i| i.status.is_live());
+            let State { items, opened, .. } = &mut *st;
+            opened.retain(|id, _| items.iter().any(|i| i.id == *id));
+        });
         self.history_dirty.store(true, Ordering::Relaxed);
     }
 
@@ -1880,13 +1926,22 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// Computers save to Downloads/One Drop. Phones keep files in the app's own
-/// storage for now: on iOS that is Documents, which the Files app shows.
+/// Computers save to Downloads/One Drop, and so do Android phones that
+/// allow it (Android 11 and later). Older Android phones keep files in the
+/// app's own storage; iOS uses the app's Documents, which the Files app
+/// shows.
 fn default_save_dir(app: &AppHandle, data_dir: &Path) -> PathBuf {
     let dir = if cfg!(target_os = "ios") {
         app.path().document_dir().ok()
     } else if cfg!(target_os = "android") {
-        None
+        #[cfg(target_os = "android")]
+        {
+            crate::android::downloads_dir(app)
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            None
+        }
     } else {
         dirs::download_dir()
             .or_else(dirs::home_dir)

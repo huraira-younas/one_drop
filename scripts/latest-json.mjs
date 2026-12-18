@@ -21,13 +21,17 @@ const files = existsSync(dist) ? readdirSync(dist) : [];
 
 // The package for each updater platform key. The app looks for
 // "<os>-<arch>-<installer>" first, then "<os>-<arch>". Linux has no plain key:
-// a .deb or .rpm install must not be offered an AppImage.
+// each kind of install gets its own kind of package.
 const wanted = [
   { keys: ['darwin-aarch64', 'darwin-aarch64-app'], match: /-macos-(universal|arm64)\.app\.tar\.gz$/ },
   { keys: ['darwin-x86_64', 'darwin-x86_64-app'], match: /-macos-(universal|x64)\.app\.tar\.gz$/ },
   { keys: ['windows-x86_64', 'windows-x86_64-nsis'], match: /-windows-x64-setup\.exe$/ },
   { keys: ['windows-x86_64-msi'], match: /-windows-x64\.msi$/ },
   { keys: ['linux-x86_64-appimage'], match: /-linux-x64\.AppImage$/ },
+  // Installed packages update through the system's own installer (it asks
+  // for the admin password).
+  { keys: ['linux-x86_64-deb'], match: /-linux-x64\.deb$/ },
+  { keys: ['linux-x86_64-rpm'], match: /-linux-x64\.rpm$/ },
 ];
 
 const platforms = {};

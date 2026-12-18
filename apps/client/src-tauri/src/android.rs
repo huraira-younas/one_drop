@@ -1,0 +1,91 @@
+//! Android parts that need Java, through `OneDropPlugin.kt` in the Android
+//! project: the system file picker, whose files come as content:// links
+//! rather than paths, and opening received files in other apps.
+
+use std::fs::File;
+use std::os::fd::FromRawFd;
+use std::path::Path;
+use std::sync::Arc;
+
+use anyhow::Result;
+use onedrop_core::send::OpenFile;
+use serde::{Deserialize, Serialize};
+use tauri::plugin::{Builder, PluginHandle, TauriPlugin};
+use tauri::{AppHandle, Manager, Wry};
+
+struct Native(PluginHandle<Wry>);
+
+pub fn init() -> TauriPlugin<Wry> {
+    Builder::new("onedrop-android")
+        .setup(|app, api| {
+            let handle = api.register_android_plugin("com.onedrop.client", "OneDropPlugin")?;
+            app.manage(Native(handle));
+            Ok(())
+        })
+        .build()
+}
+
+#[derive(Deserialize)]
+struct Picked {
+    files: Vec<PickedFile>,
+}
+
+#[derive(Deserialize)]
+struct PickedFile {
+    fd: i32,
+    name: String,
+}
+
+/// Shows the system file picker and returns the chosen files, open for
+/// reading. Empty if the user closed the picker. Blocks until then, so call
+/// it off the async runtime.
+pub fn pick_files(app: &AppHandle) -> Result<Vec<OpenFile>> {
+    let picked: Picked = app.state::<Native>().0.run_mobile_plugin("pickFiles", ())?;
+    Ok(picked
+        .files
+        .into_iter()
+        .filter(|f| f.fd >= 0)
+        .map(|f| OpenFile {
+            // SAFETY: the plugin detached this descriptor from its
+            // ParcelFileDescriptor and hands it over; nothing else closes it.
+            file: Arc::new(unsafe { File::from_raw_fd(f.fd) }),
+            name: f.name,
+        })
+        .collect())
+}
+
+#[derive(Serialize)]
+struct OpenArgs<'a> {
+    path: &'a str,
+}
+
+/// Opens a received file in an app the user chooses.
+pub fn open_file(app: &AppHandle, path: &Path) -> Result<()> {
+    let path = path.to_string_lossy();
+    app.state::<Native>()
+        .0
+        .run_mobile_plugin::<serde::de::IgnoredAny>("openFile", OpenArgs { path: &path })?;
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct Dir {
+    path: std::path::PathBuf,
+}
+
+/// `One Drop` in the shared Downloads folder, if this app may add files
+/// there (Android 11 and later let any app do so without a permission).
+pub fn downloads_dir(app: &AppHandle) -> Option<std::path::PathBuf> {
+    let shared: Dir = app
+        .state::<Native>()
+        .0
+        .run_mobile_plugin("sharedDownloads", ())
+        .ok()?;
+    let dir = shared.path.join("One Drop");
+    std::fs::create_dir_all(&dir).ok()?;
+    // Creating a folder is not proof of being allowed to write files.
+    let probe = dir.join(".onedrop-probe");
+    std::fs::write(&probe, b"").ok()?;
+    let _ = std::fs::remove_file(&probe);
+    Some(dir)
+}

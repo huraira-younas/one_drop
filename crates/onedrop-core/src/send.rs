@@ -68,6 +68,39 @@ pub enum Payload {
     Text(String),
     /// Files and folders; folders are sent with everything inside.
     Paths(Vec<PathBuf>),
+    /// Files that are already open, with the names to send them under,
+    /// such as those a phone's file picker hands over without a path.
+    Open(Vec<OpenFile>),
+}
+
+/// An open file and the name it is sent under.
+#[derive(Debug, Clone)]
+pub struct OpenFile {
+    pub file: Arc<File>,
+    pub name: String,
+}
+
+/// Where a file's bytes come from.
+#[derive(Debug, Clone)]
+enum Source {
+    Path(PathBuf),
+    Open(Arc<File>, String),
+}
+
+impl Source {
+    fn read_at(&self, buf: &mut [u8], offset: u64) -> io::Result<()> {
+        match self {
+            Source::Path(path) => read_exact_at(&File::open(path)?, buf, offset),
+            Source::Open(file, _) => read_exact_at(file, buf, offset),
+        }
+    }
+
+    fn label(&self) -> String {
+        match self {
+            Source::Path(path) => path.display().to_string(),
+            Source::Open(_, name) => name.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -137,6 +170,10 @@ pub async fn send(
             let chunk_size = opts.chunk_size;
             spawn_blocking(move || build_manifest(&paths, chunk_size)).await??
         }
+        Payload::Open(files) => {
+            let chunk_size = opts.chunk_size;
+            spawn_blocking(move || build_open_manifest(&files, chunk_size)).await??
+        }
     };
     let offer = Offer {
         transfer_id,
@@ -170,7 +207,7 @@ async fn run(
     peer_fp: Fingerprint,
     me: &DeviceInfo,
     offer: Offer,
-    sources: HashMap<u32, PathBuf>,
+    sources: HashMap<u32, Source>,
     opts: &SendOptions,
     events: &EventTx,
 ) -> Result<SendOutcome> {
@@ -294,7 +331,7 @@ async fn send_files(
     peer: DeviceInfo,
     transfer_id: TransferId,
     entries: &[OfferEntry],
-    sources: &HashMap<u32, PathBuf>,
+    sources: &HashMap<u32, Source>,
     accept: Accept,
     opts: &SendOptions,
     events: &EventTx,
@@ -318,7 +355,7 @@ async fn send_files(
         let entry = by_id
             .get(&wanted.file_id)
             .with_context(|| format!("receiver asked for unknown file_id {}", wanted.file_id))?;
-        let path = sources
+        let source = sources
             .get(&wanted.file_id)
             .context("no source for file")?
             .clone();
@@ -336,7 +373,7 @@ async fn send_files(
         total_bytes += entry.size;
         files.push(SendFile::new(
             wanted.file_id,
-            path,
+            source,
             entry.size,
             entry.chunk_size,
             count,
@@ -615,17 +652,17 @@ async fn data_worker_inner(conn: &Connection, shared: &Shared) -> Result<()> {
         let len = chunk_len(file.size, file.chunk_size, work.index)
             .context("chunk index past end of file")?;
         let offset = chunk_offset(work.index, file.chunk_size);
-        let path = file.path.clone();
+        let source = file.source.clone();
         let data = std::mem::take(&mut buf);
         let (data, hash) = spawn_blocking(move || -> io::Result<(Vec<u8>, [u8; 32])> {
             let mut data = data;
             data.resize(len as usize, 0);
-            read_exact_at(&File::open(&path)?, &mut data, offset)?;
+            source.read_at(&mut data, offset)?;
             let hash = chunk_hash(&data);
             Ok((data, hash))
         })
         .await?
-        .with_context(|| format!("reading {}", file.path.display()))?;
+        .with_context(|| format!("reading {}", file.source.label()))?;
 
         if let Some(root) = file.record_hash(work.index, hash)? {
             shared.send_ctl(Control::FileDone(FileDone {
@@ -657,7 +694,7 @@ async fn data_worker_inner(conn: &Connection, shared: &Shared) -> Result<()> {
 /// One file being sent.
 struct SendFile {
     file_id: u32,
-    path: PathBuf,
+    source: Source,
     size: u64,
     chunk_size: u32,
     count: u64,
@@ -671,10 +708,10 @@ struct HashState {
 }
 
 impl SendFile {
-    fn new(file_id: u32, path: PathBuf, size: u64, chunk_size: u32, count: u64) -> Self {
+    fn new(file_id: u32, source: Source, size: u64, chunk_size: u32, count: u64) -> Self {
         Self {
             file_id,
-            path,
+            source,
             size,
             chunk_size,
             count,
@@ -702,7 +739,7 @@ impl SendFile {
         let mut state = self.hashes.lock().expect("hash lock");
         match state.hashes[index as usize] {
             Some(previous) if previous != hash => {
-                bail!("{} changed while it was being sent", self.path.display())
+                bail!("{} changed while it was being sent", self.source.label())
             }
             Some(_) => Ok(None),
             None => {
@@ -732,17 +769,15 @@ fn random_transfer_id() -> Result<TransferId> {
     Ok(TransferId(bytes))
 }
 
-type Manifest = (OfferPayload, HashMap<u32, PathBuf>);
+type Manifest = (OfferPayload, HashMap<u32, Source>);
 
 /// Turns the picked files and folders into offer entries and remembers each
 /// file's real path. Symlinks inside folders are skipped, so a folder can
 /// never leak files from outside it.
 fn build_manifest(paths: &[PathBuf], chunk_size: u32) -> Result<Manifest> {
     let mut builder = ManifestBuilder {
-        entries: Vec::new(),
-        sources: HashMap::new(),
-        total: 0,
         chunk_size,
+        ..ManifestBuilder::default()
     };
     for path in paths {
         let meta = fs::metadata(path).with_context(|| format!("cannot read {}", path.display()))?;
@@ -752,30 +787,64 @@ fn build_manifest(paths: &[PathBuf], chunk_size: u32) -> Result<Manifest> {
             .with_context(|| format!("{} has no file name", path.display()))?
             .to_string_lossy()
             .into_owned();
+        let name = builder.top_name(&name);
         if meta.is_dir() {
             builder.add_dir(path, name)?;
         } else if meta.is_file() {
-            builder.add_file(path, name, &meta)?;
+            builder.add_file(Source::Path(path.clone()), name, &meta)?;
         } else {
             bail!("{} is not a file or folder", path.display());
         }
     }
-    builder.check_size()?;
-    // Very large transfers get larger chunks, to stay under the receiver's
-    // chunk limit.
-    let fitted = fit_chunk_size(&builder.entries, chunk_size)?;
-    for e in builder.entries.iter_mut() {
-        if e.kind == EntryKind::File {
-            e.chunk_size = fitted;
-        }
+    builder.finish(chunk_size)
+}
+
+/// The manifest for files that are already open. Each is sent under its
+/// given name, at the top level.
+fn build_open_manifest(files: &[OpenFile], chunk_size: u32) -> Result<Manifest> {
+    let mut builder = ManifestBuilder {
+        chunk_size,
+        ..ManifestBuilder::default()
+    };
+    for open in files {
+        builder.check_size()?;
+        let meta = open
+            .file
+            .metadata()
+            .with_context(|| format!("cannot read {}", open.name))?;
+        // A stream (say, from a cloud app) cannot be read at any offset.
+        ensure!(
+            meta.is_file(),
+            "{} cannot be read directly. Save it on this device first, then send it.",
+            open.name
+        );
+        let name = builder.top_name(&open.name);
+        let source = Source::Open(open.file.clone(), name.clone());
+        builder.add_file(source, name, &meta)?;
     }
-    Ok((
-        OfferPayload::Files {
-            entries: builder.entries,
-            total_bytes: builder.total,
-        },
-        builder.sources,
-    ))
+    builder.finish(chunk_size)
+}
+
+impl ManifestBuilder {
+    /// Checks the totals and settles the chunk size.
+    fn finish(mut self, chunk_size: u32) -> Result<Manifest> {
+        self.check_size()?;
+        // Very large transfers get larger chunks, to stay under the receiver's
+        // chunk limit.
+        let fitted = fit_chunk_size(&self.entries, chunk_size)?;
+        for e in self.entries.iter_mut() {
+            if e.kind == EntryKind::File {
+                e.chunk_size = fitted;
+            }
+        }
+        Ok((
+            OfferPayload::Files {
+                entries: self.entries,
+                total_bytes: self.total,
+            },
+            self.sources,
+        ))
+    }
 }
 
 /// The smallest chunk size from `preferred` up that keeps the whole offer
@@ -798,14 +867,36 @@ fn fit_chunk_size(entries: &[OfferEntry], preferred: u32) -> Result<u32> {
     }
 }
 
+#[derive(Default)]
 struct ManifestBuilder {
     entries: Vec<OfferEntry>,
-    sources: HashMap<u32, PathBuf>,
+    sources: HashMap<u32, Source>,
     total: u64,
     chunk_size: u32,
+    /// Top-level names taken so far.
+    tops: HashSet<String>,
 }
 
 impl ManifestBuilder {
+    /// `name`, or `name (1)`, `name (2)`, ... if an earlier top-level item
+    /// has it: files picked from different folders may share a name.
+    fn top_name(&mut self, name: &str) -> String {
+        let mut n = 0;
+        loop {
+            let candidate = if n == 0 {
+                name.to_owned()
+            } else {
+                crate::fsio::numbered(Path::new(name), n)
+                    .to_string_lossy()
+                    .into_owned()
+            };
+            if self.tops.insert(candidate.clone()) {
+                return candidate;
+            }
+            n += 1;
+        }
+    }
+
     fn check_size(&self) -> Result<()> {
         ensure!(
             self.entries.len() <= MAX_OFFER_ENTRIES,
@@ -818,7 +909,7 @@ impl ManifestBuilder {
         u32::try_from(self.entries.len()).context("too many files in one transfer")
     }
 
-    fn add_file(&mut self, path: &Path, rel_path: String, meta: &fs::Metadata) -> Result<()> {
+    fn add_file(&mut self, source: Source, rel_path: String, meta: &fs::Metadata) -> Result<()> {
         let file_id = self.next_id()?;
         self.entries.push(OfferEntry {
             file_id,
@@ -833,7 +924,7 @@ impl ManifestBuilder {
             mime: None,
             chunk_size: self.chunk_size,
         });
-        self.sources.insert(file_id, path.to_path_buf());
+        self.sources.insert(file_id, source);
         self.total += meta.len();
         Ok(())
     }
@@ -864,7 +955,7 @@ impl ManifestBuilder {
             if kind.is_dir() {
                 self.add_dir(&child.path(), child_rel)?;
             } else if kind.is_file() {
-                self.add_file(&child.path(), child_rel, &child.metadata()?)?;
+                self.add_file(Source::Path(child.path()), child_rel, &child.metadata()?)?;
             }
             // Symlinks and special files are skipped.
         }

@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use tauri::{AppHandle, State};
 use tauri_plugin_clipboard_manager::ClipboardExt;
+#[cfg(not(target_os = "android"))]
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
@@ -62,19 +63,33 @@ pub async fn pick_and_send(
     peer_id: String,
     folder: bool,
 ) -> Res<Option<String>> {
-    let picked = tauri::async_runtime::spawn_blocking(move || {
-        if folder {
-            pick_folder(&app, "Choose a folder to send").map(|p| p.map(|p| vec![p]))
-        } else {
-            Ok(app
-                .dialog()
-                .file()
-                .set_title("Choose files to send")
-                .blocking_pick_files())
-        }
-    })
-    .await
-    .map_err(msg)??;
+    let picked = tauri::async_runtime::spawn_blocking(move || pick(&app, folder))
+        .await
+        .map_err(msg)??;
+    match picked {
+        Some(what) => engine.send_to(&peer_id, what).map(Some).map_err(msg),
+        None => Ok(None),
+    }
+}
+
+/// Android's picker hands out content:// links, not paths; the Android side
+/// opens them and passes the open files. There is no folder picker.
+#[cfg(target_os = "android")]
+fn pick(app: &AppHandle, _folder: bool) -> Res<Option<Outgoing>> {
+    let files = crate::android::pick_files(app).map_err(msg)?;
+    Ok((!files.is_empty()).then_some(Outgoing::Open(files)))
+}
+
+#[cfg(not(target_os = "android"))]
+fn pick(app: &AppHandle, folder: bool) -> Res<Option<Outgoing>> {
+    let picked = if folder {
+        pick_folder(app, "Choose a folder to send")?.map(|p| vec![p])
+    } else {
+        app.dialog()
+            .file()
+            .set_title("Choose files to send")
+            .blocking_pick_files()
+    };
     let Some(picked) = picked else {
         return Ok(None);
     };
@@ -83,13 +98,9 @@ pub async fn pick_and_send(
         .filter_map(|p| p.into_path().ok())
         .collect();
     if paths.is_empty() {
-        // Android hands out content:// links, which are not files yet.
-        return Err("One Drop cannot read these files on this device yet.".into());
+        return Err("One Drop cannot read these files.".into());
     }
-    engine
-        .send_to(&peer_id, Outgoing::Paths(paths))
-        .map(Some)
-        .map_err(msg)
+    Ok(Some(Outgoing::Paths(paths)))
 }
 
 #[tauri::command]
@@ -135,7 +146,21 @@ pub async fn clear_history(engine: Eng<'_>) -> Res<()> {
 #[tauri::command]
 pub async fn open_item(app: AppHandle, engine: Eng<'_>, id: String) -> Res<bool> {
     let path = engine.item_path(&id).map_err(msg)?;
-    if engine.is_incoming(&id) && crate::engine::runs_code(&path) {
+    let risky = engine.is_incoming(&id) && crate::engine::runs_code(&path);
+    open_path(&app, &path, risky)
+}
+
+/// Android has no folder view to show a file in. Its chooser lets the user
+/// pick the app, and an installer still needs the system's own approval.
+#[cfg(target_os = "android")]
+fn open_path(app: &AppHandle, path: &std::path::Path, _risky: bool) -> Res<bool> {
+    crate::android::open_file(app, path).map_err(msg)?;
+    Ok(true)
+}
+
+#[cfg(not(target_os = "android"))]
+fn open_path(app: &AppHandle, path: &std::path::Path, risky: bool) -> Res<bool> {
+    if risky {
         app.opener().reveal_item_in_dir(path).map_err(msg)?;
         return Ok(false);
     }

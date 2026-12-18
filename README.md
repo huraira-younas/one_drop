@@ -27,7 +27,7 @@ Text, links, files and whole folders go straight from one device to another over
 
 ## Features
 
-- **Finds devices on its own.** Open the app and nearby devices appear on the radar. No pairing codes to type and no setup. You can also connect by IP address.
+- **Finds devices on its own.** Open the app and nearby devices appear on the radar. No pairing codes to type and no setup. You can also scan another device's QR code with your phone, or connect by IP address.
 - **Any file, any size.** Send one file, many files or a whole folder with its structure. Files are streamed, so even very large ones keep memory use low.
 - **Text and links too.** Send a note or a link, and copy it on the other side with one tap.
 - **Private.** Every transfer is encrypted with TLS 1.3 over QUIC, and each device is identified by its certificate fingerprint. The first time you send to a device, you check that both screens show the same 6‑digit code before anything leaves, so you know you reached the right device.
@@ -107,10 +107,9 @@ Text, links, files and whole folders go straight from one device to another over
 
 ### Known limitations
 
-- **QR code:** the app shows a QR code, but phones cannot open it yet. Connect by address instead.
-- **Sending from Android:** text works, but files picked on the phone cannot be read yet. Receiving works.
-- **Received files on Android** stay inside the app's own storage, not in Downloads.
-- **Phones** cannot choose a folder to send, change the save folder, or open a received file yet.
+- **Phones** cannot choose a folder to send or change the save folder. On iOS, open received files from the Files app.
+- **QR scanning on Android** uses Google Play services. Phones without them can connect by address.
+- **Files from cloud apps on Android** (Drive, for example) that are not saved on the phone cannot be sent. Save them on the phone first.
 - **Real iPhones:** discovery was tested only in the simulator. On a real iPhone, finding devices needs Apple's multicast entitlement or a native Bonjour bridge. Connecting by address does not.
 - **Background transfers:** keep the app open on phones until a transfer finishes.
 - **Desktop:** no menu bar icon, notifications or sleep prevention yet.
@@ -174,7 +173,7 @@ More detail: [Architecture](docs/ARCHITECTURE.md) · [Protocol](docs/PROTOCOL.md
 |---|---|
 | macOS | `~/Downloads/One Drop` (you can change it in Settings) |
 | iOS | The app's `Documents` folder, shown in the Files app |
-| Android | The app's own `Received` folder |
+| Android | `Download/One Drop` (Android 11 and later), otherwise the app's own `Received` folder |
 
 ## Build from source
 
@@ -288,7 +287,7 @@ Make the update key once. Its public half goes into `plugins.updater.pubkey` in 
 npx tauri signer generate -w ~/.tauri/onedrop-updater.key
 ```
 
-Each release then carries the signed packages (`.app.tar.gz`, `-setup.exe`, `.msi`, `.AppImage`, each with a `.sig`) and a `latest.json` that lists them. The apps read `releases/latest/download/latest.json`, so pre-releases are never offered as updates. A `.deb` or `.rpm` install is told to download the new version by hand.
+Each release then carries the signed packages (`.app.tar.gz`, `-setup.exe`, `.msi`, `.AppImage`, `.deb`, `.rpm`, each with a `.sig`) and a `latest.json` that lists them. The apps read `releases/latest/download/latest.json`, so pre-releases are never offered as updates. A `.deb` or `.rpm` install updates through the system installer, which asks for the admin password.
 
 Windows builds are not code-signed yet, so SmartScreen may ask people to choose **More info → Run anyway**.
 
@@ -368,7 +367,7 @@ dist/                   finished builds (not in git)
 ## Roadmap
 
 - [x] **Phase 0: core engine and CLI.** Discovery, encrypted QUIC transfers, chunk hashing and resume.
-- [ ] **Phase 1: apps.** Done: macOS, Android and iOS apps with sending, receiving, progress and history. Next: phone file access, QR connect, background transfers, menu bar icon, and Windows and Linux builds.
+- [ ] **Phase 1: apps.** Done: macOS, Android and iOS apps with sending, receiving, progress and history; sending files picked on Android; QR connect on phones. Next: background transfers, menu bar icon, and testing the Windows and Linux builds.
 - [ ] **Phase 2: website.** Browser to browser and browser to app over WebRTC, with a small signaling server.
 - [ ] **Phase 3: hardening.** Done: Android signing and signed desktop auto-update. Next: Apple and Windows signing, store releases, TCP fallback, network chaos tests.
 - [ ] **Phase 4: system integration.** Share sheet, Windows context menu, clipboard sync, several receivers at once.

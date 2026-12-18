@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Folders whose files One Drop can hand to other apps ("Open"): shared
+     storage, where received files go, and the app's own storage. -->
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
-  <external-path name="my_images" path="." />
-  <cache-path name="my_cache_images" path="." />
+  <external-path name="shared" path="." />
+  <files-path name="app_files" path="." />
+  <external-files-path name="app_external" path="." />
+  <cache-path name="cache" path="." />
 </paths>

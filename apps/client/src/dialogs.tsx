@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import type { Ctx } from './App';
 import { api } from './api';
 import { Icon } from './icons';
+import { ScanOverlay, scanQr } from './scan';
 import { label, sizeLabel } from './format';
 import type { Item, PairInfo, Pairing, Peer } from './types';
 
@@ -245,6 +246,8 @@ export function TextDialog({ ctx, peer, close }: { ctx: Ctx; peer: Peer; close: 
 export function PairDialog({ ctx, close }: { ctx: Ctx; close: () => void }) {
   const [info, setInfo] = useState<PairInfo | null>(null);
   const [address, setAddress] = useState('');
+  const [scanning, setScanning] = useState(false);
+  const phone = ctx.snap.me.kind === 'mobile';
   useEffect(() => {
     ctx.run(api.pairInfo()).then((i) => i && setInfo(i));
   }, []);
@@ -252,17 +255,33 @@ export function PairDialog({ ctx, close }: { ctx: Ctx; close: () => void }) {
   return (
     <Dialog title="Connect a device" close={close}>
       {(dismiss) => {
+        const added = (id: string, what: string) => {
+          ctx.pick(id);
+          ctx.flash(`Added ${what}. Send something to connect.`);
+          dismiss();
+        };
         const connect = async () => {
           const id = await ctx.run(api.addAddress(address));
-          if (id) {
-            ctx.pick(id);
-            ctx.flash(`Added ${address.trim()}. Send something to connect.`);
-            dismiss();
-          }
+          if (id) added(id, address.trim());
+        };
+        const scan = async () => {
+          const result = await scanQr(() => setScanning(true));
+          setScanning(false);
+          if (!result) return;
+          if ('error' in result) return ctx.flash(result.error);
+          if (!result.text.startsWith('onedrop://')) return ctx.flash('That QR code is not from One Drop.');
+          const id = await ctx.run(api.addAddress(result.text));
+          if (id) added(id, 'the device');
         };
         return (
           <>
+      {scanning && <ScanOverlay />}
       <h2>Connect a device</h2>
+      {phone && (
+        <button className="btn primary" onClick={scan}>
+          Scan a QR code
+        </button>
+      )}
       {info && (
         <svg className="qr swap" role="img" aria-label="QR code with this device's address" viewBox={`-2 -2 ${size + 4} ${size + 4}`} width="196" height="196" shapeRendering="crispEdges">
           <rect x="-2" y="-2" width={size + 4} height={size + 4} fill="#FFFFFF" />
@@ -270,7 +289,8 @@ export function PairDialog({ ctx, close }: { ctx: Ctx; close: () => void }) {
         </svg>
       )}
       <p className="muted" style={{ textAlign: 'center' }}>
-        On a phone, scanning this will connect straight away. On a computer, type this device’s address there:{' '}
+        {phone ? 'Another phone can scan this code to connect.' : 'Scan this code with One Drop on a phone to connect.'} On a
+        computer, type this device’s address there:{' '}
         <span className="mono selectable" style={{ color: 'var(--text)' }}>
           {info?.addresses.join(', ') || '…'}
         </span>

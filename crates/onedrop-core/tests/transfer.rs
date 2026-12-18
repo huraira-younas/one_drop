@@ -9,7 +9,7 @@ use std::time::Duration;
 use onedrop_core::events::{self, Event, EventRx};
 use onedrop_core::net::{client_endpoint, server_endpoint};
 use onedrop_core::receive::{PARTIAL_DIR, Receiver, ReceiverConfig};
-use onedrop_core::send::{Payload, SendOptions, send};
+use onedrop_core::send::{OpenFile, Payload, SendOptions, send};
 use onedrop_core::{Identity, local_device_info};
 use onedrop_proto::{DeviceInfo, DeviceKind, Fingerprint};
 use tokio::sync::mpsc;
@@ -175,6 +175,45 @@ async fn sends_a_folder_with_everything_in_it() {
         .await
         .unwrap();
     assert_same(&big, &inbox.join("big (1).bin"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sends_open_files_under_their_given_names() {
+    let rig = rig().await;
+    // Like a phone's file picker: an open file whose path says nothing.
+    let hidden = rig.src_dir.join("content-1234");
+    fs::write(&hidden, noise(700_000, 9)).unwrap();
+    let open = OpenFile {
+        file: std::sync::Arc::new(fs::File::open(&hidden).unwrap()),
+        name: "Holiday photo.jpg".into(),
+    };
+    rig.send(Payload::Open(vec![open.clone(), open]), &small_chunks())
+        .await
+        .unwrap();
+    assert_same(&hidden, &rig.save_dir.join("Holiday photo.jpg"));
+    assert_same(&hidden, &rig.save_dir.join("Holiday photo (1).jpg"));
+    assert!(!rig.save_dir.join("content-1234").exists());
+
+    // Two files with one name, from different folders.
+    for (dir, seed) in [("one", 1), ("two", 2)] {
+        fs::create_dir_all(rig.src_dir.join(dir)).unwrap();
+        fs::write(rig.src_dir.join(dir).join("notes.txt"), noise(5_000, seed)).unwrap();
+    }
+    let twins = vec![
+        rig.src_dir.join("one/notes.txt"),
+        rig.src_dir.join("two/notes.txt"),
+    ];
+    rig.send(Payload::Paths(twins), &small_chunks())
+        .await
+        .unwrap();
+    assert_same(
+        &rig.src_dir.join("one/notes.txt"),
+        &rig.save_dir.join("notes.txt"),
+    );
+    assert_same(
+        &rig.src_dir.join("two/notes.txt"),
+        &rig.save_dir.join("notes (1).txt"),
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
