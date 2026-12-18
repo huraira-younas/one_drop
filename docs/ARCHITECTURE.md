@@ -58,7 +58,7 @@ Note: QUIC (like TCP) already retransmits lost packets. Our job is **application
        └─────────┬──────────┘                                  └──────────┬──────────┘
 ┌────────────────▼────────────────────┐                                   │ engine in TypeScript
 │ onedrop-core (Rust library)          │                                   │ (src/web)
-│  • Discovery (mDNS, UDP multicast)   │                                   │
+│  • Discovery (mDNS, LAN beacon)      │                                   │
 │  • Transport (QUIC + WebRTC bridge)  │◄────────── Nostr relays ─────────►│
 │  • Transfer engine (chunks, resume)  │       (encrypted: only "who is
 │  • Identity and crypto               │        where" + SDP/ICE, no file data)
@@ -79,7 +79,7 @@ Note: QUIC (like TCP) already retransmits lost packets. Our job is **application
 
 | Who ↔ who | Discovery | Data path | Internet needed? |
 |---|---|---|---|
-| App ↔ app (desktop/mobile) | mDNS/Bonjour/NSD + UDP multicast (+ subnet scan) | **Direct QUIC** (fastest) | No |
+| App ↔ app (desktop/mobile) | mDNS/Bonjour/NSD + LAN beacon (broadcast + subnet sweep) | **Direct QUIC** (fastest) | No |
 | Browser ↔ browser | Nostr relays (same public IP = same room, or a room code) | WebRTC DataChannel (direct on the LAN) | Only to find each other |
 | Browser ↔ app | Nostr relays (the app's web view joins the same rooms) | WebRTC DataChannel | Only to find each other |
 
@@ -92,8 +92,8 @@ Discovery has layers. If one fails, the next one is tried:
    - Desktop uses the Rust `mdns-sd` crate.
    - **Android** needs a `WifiManager.MulticastLock`; without it Android drops multicast packets. (Done: the app holds the lock while it runs.) A native `NsdManager` bridge is the fallback if `mdns-sd` is not enough on some phones.
    - **iOS** needs `NSBonjourServices` and `NSLocalNetworkUsageDescription` in Info.plist (done). On real iPhones, raw multicast sockets need Apple's `com.apple.developer.networking.multicast` entitlement, so the iOS app does not use `mdns-sd`: `crates/onedrop-core/src/bonjour.rs` advertises and browses through the system's DNS-SD service (`DNSServiceRegister` / `Browse` / `Resolve` / `GetAddrInfo` in libSystem), which publishes the same `_onedrop._udp` records. (Done; on macOS it is used when `ONEDROP_BONJOUR` is set, and an ignored test checks that both sides see each other.)
-2. **UDP multicast announce** (own group and port), because some routers break mDNS. On iOS this also needs the multicast entitlement. **Request it early**; Apple's approval takes time. Until then, iOS relies on Bonjour. *(Planned.)*
-3. **Subnet scan fallback:** probe our port across the /24 range when multicast is blocked. *(Planned.)*
+2. **LAN beacon** on UDP port 47821, because some routers break mDNS: devices ask "who is here?" by broadcast on each local network and visible devices answer by unicast (`crates/onedrop-core/src/beacon.rs`, format in `PROTOCOL.md` §3.2). Answers are never larger than the question, rate limited, and only for local askers. iPhones skip the broadcast (it needs Apple's multicast entitlement) and rely on the sweep below. *(Done.)*
+3. **Subnet sweep:** the same question by unicast to every address of the local /24, at start, after 10 s and every minute, for networks that drop broadcast too. *(Done.)*
 4. **QR code:** the QR holds `ip:port` and the fingerprint. Scanning it connects directly, with MITM protection. Scanning with a phone camera is the easiest path. Phones scan it in **Connect a device** (the barcode-scanner plugin; on Android it uses Google Play services), or with the system camera: the QR is an `onedrop://ip:port?fp=…` link, which the deep-link plugin hands to the app on every platform. Because any page or app can open such a link, a link adds the device without counting as a check. (Done.)
 5. **Manual address** as the last resort. *(Done.)*
 
@@ -255,7 +255,7 @@ one_drop/
   - [x] `onedrop-core` builds for Android (`aarch64-linux-android`) and iOS (`aarch64-apple-ios`).
   - [ ] Two separate machines (Mac ↔ Windows) on real Wi‑Fi, a 10 GB file, Wi‑Fi turned off and on mid-transfer.
   - [ ] Packet-loss test with `tc netem` on Linux.
-  - [ ] UDP multicast announce and subnet scan fallback (only mDNS today).
+  - [x] LAN beacon (broadcast and /24 unicast sweep) beside mDNS.
   - [ ] Request the iOS multicast entitlement from Apple.
 - **Phase 1: app MVP (5 platforms)**
   - [x] Tauri app on macOS, with the Radar UI in light and dark themes.

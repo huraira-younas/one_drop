@@ -145,7 +145,7 @@ sequenceDiagram
     R->>S: FileResult, then TransferDone
 ```
 
-- **Discovery:** each device announces itself over mDNS as `_onedrop._udp`. The record carries its id, name, kind and certificate fingerprint.
+- **Discovery:** each device announces itself over mDNS as `_onedrop._udp`. The record carries its id, name, kind and certificate fingerprint. A LAN beacon on UDP port `47821` runs beside it for networks that block mDNS: devices ask "who is here?" by broadcast and by a sweep of the local /24, and visible devices answer with the same details.
 - **Connection:** QUIC on UDP port `47820`. If that port is busy, the app picks a free one and announces it.
 - **Integrity:** the receiver writes into `<save folder>/.onedrop-partial/` and checks every chunk. A file gets its real name only after its whole-file hash matches, so a half-written file never shows up as finished.
 - **Resume:** a small journal next to each partial file records the chunks that arrived. When the sender tries again, only the missing chunks travel.
@@ -336,7 +336,7 @@ onedrop send --text "Meeting at 5, Room 3" --to "blue fox"
 ```
 
 - `--to` takes a device name (or part of it), an id, an IP, or `IP:PORT`.
-- If mDNS is blocked on your network, pass the address and fingerprint: `--to 192.168.1.8:47820 --fp <fingerprint>`. `onedrop id` prints the fingerprint.
+- If neither mDNS nor the beacon gets through on your network, pass the address and fingerprint: `--to 192.168.1.8:47820 --fp <fingerprint>`. `onedrop id` prints the fingerprint.
 - The first time, `send` shows the verification code and asks whether the receiver shows the same one; nothing is sent before you answer yes. `--fp` (a fingerprint you checked another way) or `--yes` skips the question.
 - If a transfer breaks, run the same command again. Data that already arrived is not sent again.
 
@@ -346,19 +346,19 @@ onedrop send --text "Meeting at 5, Room 3" --to "blue fox"
 - **iOS** asks for Local Network access the first time.
 - **Android** asks to show notifications the first time files move; the notification is what lets a transfer go on while you use other apps. Scanning a QR code asks for the camera.
 - **Quitting on a computer:** closing the window keeps One Drop running so it can receive. Quit from the menu bar or tray icon (or with ⌘Q on a Mac). Opening One Drop again brings the running window back, and a request from a new device brings it back by itself. On Linux the tray icon needs `libayatana-appindicator3` (GNOME also needs the AppIndicator extension); without the library, closing the window quits.
-- **Firewalls** may ask to allow UDP port `47820`.
-- **A device does not appear?** Both devices must be on the same network, and some guest or public Wi‑Fi networks block devices from seeing each other. Try **Connect by address** or a phone hotspot.
+- **Firewalls** may ask to allow One Drop, or UDP ports `47820` (transfers) and `47821` (finding devices).
+- **A device does not appear?** Both devices must be on the same network, and some guest or public Wi‑Fi networks block devices from seeing each other. One Drop also looks by broadcast and by asking every address of the local /24, so it can take up to 10 seconds on networks that block mDNS. If it still does not show, try **Connect by address** or a phone hotspot.
 - **Android emulator:** the emulator sits behind its own NAT. To send to it from the Mac, forward a port and turn off the emulator's Wi‑Fi so replies take the forwarded path:
 
   ```bash
-  adb emu redir add udp:47821:47820
+  adb emu redir add udp:47822:47820
   ```
 
   ```bash
   adb shell svc wifi disable
   ```
 
-  Then send to `127.0.0.1:47821`. Afterwards, run `adb shell svc wifi enable` and `adb emu redir del udp:47821`.
+  Then send to `127.0.0.1:47822`. Afterwards, run `adb shell svc wifi enable` and `adb emu redir del udp:47822`.
 - **iOS simulator** shares the Mac's network, so you can send to `127.0.0.1:<app port>` directly.
 
 ## Project structure

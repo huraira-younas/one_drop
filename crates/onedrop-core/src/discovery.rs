@@ -1,8 +1,10 @@
-//! mDNS / DNS-SD discovery: advertise this device and find peers on the LAN.
+//! Discovery: advertise this device and find peers on the LAN.
 //!
-//! Service type `_onedrop._udp.local.`; the TXT record carries the protocol
-//! version, device id, name, kind, OS and certificate fingerprint, so a peer
-//! found here can be connected to with its fingerprint pinned.
+//! mDNS / DNS-SD first: service type `_onedrop._udp.local.`; the TXT record
+//! carries the protocol version, device id, name, kind, OS and certificate
+//! fingerprint, so a peer found here can be connected to with its
+//! fingerprint pinned. The LAN beacon ([`crate::beacon`]) runs beside it
+//! with the same details, for networks where mDNS does not get through.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -11,8 +13,10 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
 use onedrop_proto::{
-    DeviceId, DeviceInfo, DeviceKind, Fingerprint, MDNS_SERVICE, Os, PROTOCOL_VERSION,
+    Announce, DeviceId, DeviceInfo, DeviceKind, Fingerprint, MDNS_SERVICE, Os, PROTOCOL_VERSION,
 };
+
+use crate::beacon;
 use tokio::time::Instant;
 
 /// A peer found on the network.
@@ -48,6 +52,8 @@ fn system_bonjour() -> bool {
 /// Keeps this device advertised until dropped.
 pub struct Advertiser {
     inner: AdInner,
+    /// Answers LAN beacon queries; `None` if the beacon could not start.
+    presence: Option<beacon::Presence>,
 }
 
 enum AdInner {
@@ -87,9 +93,25 @@ pub fn advertise_with(
     port: u16,
     trusted_only: bool,
 ) -> Result<Advertiser> {
-    Ok(Advertiser {
-        inner: start_ad(device, fingerprint, port, trusted_only)?,
-    })
+    let inner = start_ad(device, fingerprint, port, trusted_only)?;
+    let presence = beacon::present(&announce(device, fingerprint, port, trusted_only))
+        .inspect_err(|err| tracing::warn!("LAN beacon not started: {err:#}"))
+        .ok();
+    Ok(Advertiser { inner, presence })
+}
+
+fn announce(
+    device: &DeviceInfo,
+    fingerprint: &Fingerprint,
+    port: u16,
+    trusted_only: bool,
+) -> Announce {
+    Announce {
+        device: device.clone(),
+        port,
+        fingerprint: *fingerprint,
+        trusted_only,
+    }
 }
 
 fn start_ad(
@@ -122,6 +144,9 @@ impl Advertiser {
         port: u16,
         trusted_only: bool,
     ) -> Result<()> {
+        if let Some(presence) = &self.presence {
+            presence.update(&announce(device, fingerprint, port, trusted_only));
+        }
         match &mut self.inner {
             AdInner::Mdns {
                 daemon,
@@ -185,13 +210,62 @@ fn service_info(
     Ok(ServiceInfo::new(MDNS_SERVICE, &instance, &host, "", port, props)?.enable_addr_auto())
 }
 
-/// Listens for `duration` and returns the peers found, excluding `me`.
+/// Listens for `duration` and returns the peers found, excluding `me`, by
+/// mDNS and the LAN beacon together.
 pub async fn browse(duration: Duration, me: Option<DeviceId>) -> Result<Vec<Peer>> {
+    let (found, beaconed) = tokio::join!(browse_mdns(duration, me), browse_beacon(duration, me));
+    let mut peers: HashMap<DeviceId, Peer> = HashMap::new();
+    let found = match (found, beaconed.is_empty()) {
+        (Ok(found), _) => found,
+        // mDNS failed, but the beacon still found devices.
+        (Err(err), false) => {
+            tracing::warn!("mDNS browsing failed: {err:#}");
+            Vec::new()
+        }
+        (Err(err), true) => return Err(err),
+    };
+    for peer in found.into_iter().chain(beaconed) {
+        add_peer(&mut peers, peer);
+    }
+    let mut peers: Vec<Peer> = peers.into_values().collect();
+    peers.sort_by(|a, b| a.device.name.cmp(&b.device.name));
+    Ok(peers)
+}
+
+fn add_peer(peers: &mut HashMap<DeviceId, Peer>, peer: Peer) {
+    peers
+        .entry(peer.device.id)
+        .and_modify(|known| {
+            for addr in &peer.addrs {
+                if !known.addrs.contains(addr) && known.addrs.len() < MAX_ADDRS {
+                    known.addrs.push(*addr);
+                }
+            }
+        })
+        .or_insert(peer);
+}
+
+async fn browse_beacon(duration: Duration, me: Option<DeviceId>) -> Vec<Peer> {
+    let mut peers: HashMap<DeviceId, Peer> = HashMap::new();
+    let Ok(mut watcher) = beacon::watch(me) else {
+        return Vec::new();
+    };
+    let deadline = Instant::now() + duration;
+    while let Ok(Some(event)) = tokio::time::timeout_at(deadline, watcher.next()).await {
+        match event {
+            PeerEvent::Found(peer) => add_peer(&mut peers, peer),
+            PeerEvent::Lost(id) => {
+                peers.remove(&id);
+            }
+        }
+    }
+    peers.into_values().collect()
+}
+
+async fn browse_mdns(duration: Duration, me: Option<DeviceId>) -> Result<Vec<Peer>> {
     #[cfg(target_vendor = "apple")]
     if system_bonjour() {
-        let mut peers = crate::bonjour::browse(duration, me).await?;
-        peers.sort_by(|a, b| a.device.name.cmp(&b.device.name));
-        return Ok(peers);
+        return crate::bonjour::browse(duration, me).await;
     }
     let daemon = ServiceDaemon::new().context("starting mDNS")?;
     let events = daemon.browse(MDNS_SERVICE)?;
@@ -202,28 +276,27 @@ pub async fn browse(duration: Duration, me: Option<DeviceId>) -> Result<Vec<Peer
             && let Some(peer) = parse(&service)
             && Some(peer.device.id) != me
         {
-            peers
-                .entry(peer.device.id)
-                .and_modify(|known| {
-                    for addr in &peer.addrs {
-                        if !known.addrs.contains(addr) {
-                            known.addrs.push(*addr);
-                        }
-                    }
-                })
-                .or_insert(peer);
+            add_peer(&mut peers, peer);
         }
     }
     let _ = daemon.shutdown();
-    let mut peers: Vec<Peer> = peers.into_values().collect();
-    peers.sort_by(|a, b| a.device.name.cmp(&b.device.name));
-    Ok(peers)
+    Ok(peers.into_values().collect())
 }
 
 /// Browses until dropped, reporting peers as they come and go.
 pub struct Watcher {
     inner: WatchInner,
+    /// The LAN beacon beside mDNS; `None` if it could not start or stopped.
+    beacon: Option<beacon::Watcher>,
+    /// Which sources see each device ([`FROM_MDNS`], [`FROM_BEACON`]). A
+    /// device is lost only when no source sees it.
+    seen: HashMap<DeviceId, u8>,
 }
+
+const FROM_MDNS: u8 = 1;
+const FROM_BEACON: u8 = 2;
+/// Most devices whose sources are tracked.
+const MAX_SEEN: usize = 1024;
 
 enum WatchInner {
     Mdns(MdnsWatcher),
@@ -249,31 +322,88 @@ impl Drop for MdnsWatcher {
 
 /// Starts browsing for peers, leaving out `me`.
 pub fn watch(me: Option<DeviceId>) -> Result<Watcher> {
-    #[cfg(target_vendor = "apple")]
-    if system_bonjour() {
-        return Ok(Watcher {
-            inner: WatchInner::Bonjour(crate::bonjour::watch(me)?),
-        });
-    }
-    let daemon = ServiceDaemon::new().context("starting mDNS")?;
-    let events = daemon.browse(MDNS_SERVICE)?;
+    let inner = watch_mdns(me)?;
+    let beacon = beacon::watch(me)
+        .inspect_err(|err| tracing::warn!("LAN beacon not started: {err:#}"))
+        .ok();
     Ok(Watcher {
-        inner: WatchInner::Mdns(MdnsWatcher {
-            daemon,
-            events,
-            me,
-            instances: HashMap::new(),
-        }),
+        inner,
+        beacon,
+        seen: HashMap::new(),
     })
 }
 
-impl Watcher {
-    /// The next change, or `None` once discovery has stopped.
-    pub async fn next(&mut self) -> Option<PeerEvent> {
-        match &mut self.inner {
+fn watch_mdns(me: Option<DeviceId>) -> Result<WatchInner> {
+    #[cfg(target_vendor = "apple")]
+    if system_bonjour() {
+        return Ok(WatchInner::Bonjour(crate::bonjour::watch(me)?));
+    }
+    let daemon = ServiceDaemon::new().context("starting mDNS")?;
+    let events = daemon.browse(MDNS_SERVICE)?;
+    Ok(WatchInner::Mdns(MdnsWatcher {
+        daemon,
+        events,
+        me,
+        instances: HashMap::new(),
+    }))
+}
+
+impl WatchInner {
+    /// Cancel-safe: an event is taken only when it is returned.
+    async fn next(&mut self) -> Option<PeerEvent> {
+        match self {
             WatchInner::Mdns(w) => w.next().await,
             #[cfg(target_vendor = "apple")]
             WatchInner::Bonjour(w) => w.next().await,
+        }
+    }
+}
+
+impl Watcher {
+    /// The next change, or `None` once mDNS browsing has stopped.
+    pub async fn next(&mut self) -> Option<PeerEvent> {
+        loop {
+            let (event, from) = match &mut self.beacon {
+                Some(beacon) => tokio::select! {
+                    event = self.inner.next() => (event?, FROM_MDNS),
+                    event = beacon.next() => match event {
+                        Some(event) => (event, FROM_BEACON),
+                        None => {
+                            self.beacon = None;
+                            continue;
+                        }
+                    },
+                },
+                None => (self.inner.next().await?, FROM_MDNS),
+            };
+            if let Some(event) = merge(&mut self.seen, event, from) {
+                return Some(event);
+            }
+        }
+    }
+}
+
+/// Folds an event from one source into what all sources see: a device is
+/// found when any source finds it and lost when the last one loses it.
+fn merge(seen: &mut HashMap<DeviceId, u8>, event: PeerEvent, from: u8) -> Option<PeerEvent> {
+    match event {
+        PeerEvent::Found(peer) => {
+            let id = peer.device.id;
+            if let Some(bits) = seen.get_mut(&id) {
+                *bits |= from;
+            } else if seen.len() < MAX_SEEN {
+                seen.insert(id, from);
+            }
+            Some(PeerEvent::Found(peer))
+        }
+        PeerEvent::Lost(id) => {
+            let bits = seen.get_mut(&id)?;
+            *bits &= !from;
+            if *bits != 0 {
+                return None;
+            }
+            seen.remove(&id);
+            Some(PeerEvent::Lost(id))
         }
     }
 }
@@ -305,7 +435,7 @@ impl MdnsWatcher {
 }
 
 /// Most addresses kept for one device.
-const MAX_ADDRS: usize = 8;
+pub(crate) const MAX_ADDRS: usize = 8;
 
 fn parse(service: &mdns_sd::ResolvedService) -> Option<Peer> {
     let addrs: Vec<Ipv4Addr> = service.get_addresses_v4().into_iter().collect();
@@ -419,6 +549,7 @@ pub(crate) fn advertise_mdns_for_test(
     daemon.register(info)?;
     Ok(Advertiser {
         inner: AdInner::Mdns { daemon, fullname },
+        presence: None,
     })
 }
 
@@ -433,5 +564,45 @@ pub(crate) fn watch_mdns_for_test() -> Result<Watcher> {
             me: None,
             instances: HashMap::new(),
         }),
+        beacon: None,
+        seen: HashMap::new(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn peer(byte: u8) -> Peer {
+        let fingerprint = Fingerprint([byte; 32]);
+        Peer {
+            device: DeviceInfo {
+                id: fingerprint.device_id(),
+                name: "Blue Fox".into(),
+                kind: DeviceKind::Desktop,
+                os: Os::Linux,
+                app_version: String::new(),
+            },
+            fingerprint,
+            addrs: vec![SocketAddr::from(([192, 168, 1, 4], 47820))],
+            trusted_only: false,
+        }
+    }
+
+    #[test]
+    fn lost_only_when_every_source_loses_it() {
+        let mut seen = HashMap::new();
+        let p = peer(1);
+        let id = p.device.id;
+        assert!(merge(&mut seen, PeerEvent::Found(p.clone()), FROM_MDNS).is_some());
+        assert!(merge(&mut seen, PeerEvent::Found(p), FROM_BEACON).is_some());
+        assert!(merge(&mut seen, PeerEvent::Lost(id), FROM_MDNS).is_none());
+        assert!(matches!(
+            merge(&mut seen, PeerEvent::Lost(id), FROM_BEACON),
+            Some(PeerEvent::Lost(lost)) if lost == id
+        ));
+        // A loss from a source that never saw the device changes nothing.
+        assert!(merge(&mut seen, PeerEvent::Lost(id), FROM_BEACON).is_none());
+        assert!(seen.is_empty());
+    }
 }

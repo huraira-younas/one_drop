@@ -3252,6 +3252,7 @@ dependencies = [
  "anyhow",
  "blake3",
  "fs4",
+ "if-addrs 0.15.0",
  "libc",
  "mdns-sd",
  "onedrop-proto",

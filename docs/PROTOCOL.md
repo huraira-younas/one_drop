@@ -15,7 +15,7 @@ The code lives in `crates/onedrop-proto`: types, encoding and pure logic only, w
 | QUIC ALPN | `onedrop/1` |
 | QUIC port (UDP) | `47820` (if busy, any free port; discovery carries the real port) |
 | mDNS service | `_onedrop._udp.local.` |
-| Multicast announce | `239.255.77.77:47821` (IPv4) |
+| LAN beacon (UDP) | port `47821`, broadcast and unicast (IPv4) |
 | Default chunk size | 4 MiB (`1 << 22`) |
 | Allowed chunk size | 64 KiB to 16 MiB, a power of two |
 | Max control frame | 16 MiB (so a folder with thousands of files fits in one `Offer`) |
@@ -67,32 +67,36 @@ code   = u64_be(h[0..8]) % 1_000_000   → 6 digits, zero-padded, "123 456"
 
 The port comes from the SRV record.
 
-### 3.2 UDP multicast announce
+### 3.2 LAN beacon
 
-*Planned: the packet format exists in `onedrop-proto`, but the engine does not send it yet.*
+For networks where mDNS does not get through (access points that drop multicast, PCs whose mDNS stack is blocked). Code: `crates/onedrop-core/src/beacon.rs`.
 
-When mDNS does not work, this packet is sent to `239.255.77.77:47821`:
+Every packet is `"ODRP" (4-byte magic) | version: u8 = 2 | postcard(Beacon)`:
 
 ```
-"ODRP" (4-byte magic) | version: u8 | postcard(Announce)
+enum Beacon {
+    Query,              // "who is here?", padded with zeros to 512 bytes
+    Here(Announce),     // the answer, sent back to the asker only
+    Bye(DeviceId),      // "I am leaving", sent to recent askers
+}
 
 Announce {
     device: DeviceInfo,
     port: u16,             // QUIC port
     fingerprint: [u8; 32],
-    want_reply: bool,      // true = "whoever hears this, send me a unicast reply"
+    trusted_only: bool,    // same meaning as the mDNS `vis` key
 }
 ```
 
-- The app sends it with `want_reply = true` at startup, then as a heartbeat every 5 s (`want_reply = false`).
-- A device that hears `want_reply = true` sends a unicast reply to the sender's IP on port 47821.
-- A device that sends nothing for 15 s is removed from the list.
+- **Answering:** a visible device listens on UDP port `47821` and answers each query with `Here`. A hidden device does not answer. It answers only queries that are at least 512 bytes long (an answer is always shorter, so nobody can use it to make traffic larger), only askers on local addresses (private, link-local or `100.64.0.0/10`), and at most 50 answers a second. When it hides or quits, it sends `Bye` to whoever asked in the last 30 s.
+- **Asking:** a browsing device sends `Query` from a port of its own:
+  - every 5 s by broadcast on each of its private IPv4 networks (up to 4; not on iPhones, where broadcast needs Apple's multicast entitlement) and by unicast to the devices it already found,
+  - at start, after 10 s, then every 60 s by unicast to every other address of its /24 (of its own network if that is smaller), for networks that drop broadcast too.
+- **Using answers:** the address is where the answer came from, with the announced port. `device.id` must match the fingerprint. A device that does not answer for 16 s is removed, and a `Bye` counts only if it comes from the address the device answered from. Devices found by mDNS and by the beacon are merged by id; a device is removed only when neither sees it.
 
-### 3.3 Subnet scan fallback
+### 3.3 Manual fallback
 
-*Planned.*
-
-If multicast is blocked, try a QUIC handshake with every IP in the local /24 subnet (at most 32 in parallel, 300 ms timeout).
+When neither mDNS nor the beacon gets through, connect by address (`ip:port` plus the fingerprint), or scan the QR code below.
 
 ### 3.4 QR code
 

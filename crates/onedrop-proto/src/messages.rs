@@ -220,15 +220,28 @@ pub struct ChunkHeader {
     pub hash: [u8; 32],
 }
 
-/// Multicast discovery announce. See `frame::encode_announce`.
+/// A device's details in a LAN beacon answer: what its mDNS record says.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Announce {
     pub device: DeviceInfo,
-    /// The peer's QUIC port.
+    /// The device's QUIC port.
     pub port: u16,
     pub fingerprint: Fingerprint,
-    /// Asks listeners to answer with a unicast announce.
-    pub want_reply: bool,
+    /// Asks devices that do not trust this one to leave it out of their
+    /// lists (a courtesy, like the mDNS `vis` key).
+    pub trusted_only: bool,
+}
+
+/// A LAN beacon packet, on UDP port [`crate::ANNOUNCE_PORT`]. See
+/// `frame::encode_beacon`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Beacon {
+    /// "Who is here?", padded to [`crate::frame::BEACON_QUERY_LEN`] bytes.
+    Query,
+    /// "Here I am": the answer, sent back to the asker only.
+    Here(Announce),
+    /// "I am leaving", sent to recent askers when a device hides or quits.
+    Bye(DeviceId),
 }
 
 /// Why an offer is malformed.

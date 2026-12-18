@@ -4,11 +4,13 @@
 //! - [`net`]: QUIC endpoints with fingerprint-pinned mutual TLS.
 //! - [`send`] / [`receive`]: the transfer engine (parallel chunk streams,
 //!   per-chunk BLAKE3, resume journal, atomic finalize).
-//! - [`discovery`]: mDNS advertising and browsing.
+//! - [`discovery`]: advertising and browsing (mDNS and the beacon together).
+//! - [`beacon`]: the LAN beacon, which finds devices where mDNS does not reach.
 //! - [`events`]: what the UI or CLI hears about.
 //!
 //! Protocol details live in `docs/PROTOCOL.md` and the `onedrop-proto` crate.
 
+pub mod beacon;
 #[cfg(target_vendor = "apple")]
 mod bonjour;
 pub mod discovery;
