@@ -1,0 +1,12 @@
+<!-- Menu bar / tray glyph. One colour: macOS uses it as a template image and
+     tints it; the signal is cut out of the drop. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
+  <defs>
+    <mask id="cut">
+      <rect width="24" height="24" fill="#FFFFFF"/>
+      <circle cx="12" cy="16.6" r="1.4" fill="#000000"/>
+      <path d="M9.09 14.16A3.8 3.8 0 0 1 14.91 14.16" fill="none" stroke="#000000" stroke-width="1.7" stroke-linecap="round"/>
+    </mask>
+  </defs>
+  <path d="M12 2.5C10 6.2 5 10 5 14.6a7 7 0 0 0 14 0C19 10 14 6.2 12 2.5z" fill="#000000" mask="url(#cut)"/>
+</svg>

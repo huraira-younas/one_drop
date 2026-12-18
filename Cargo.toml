@@ -1,6 +1,11 @@
 [workspace]
 resolver = "3"
-members = ["crates/onedrop-proto", "crates/onedrop-core", "crates/onedrop-cli"]
+members = [
+    "crates/onedrop-proto",
+    "crates/onedrop-core",
+    "crates/onedrop-cli",
+    "apps/client/src-tauri",
+]
 
 [workspace.package]
 version = "0.1.0"

@@ -1,0 +1,202 @@
+//! Commands the UI calls through `invoke`. Errors come back as plain
+//! sentences the UI can show.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use tauri::{AppHandle, State};
+use tauri_plugin_clipboard_manager::ClipboardExt;
+use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_opener::OpenerExt;
+
+use crate::engine::{Engine, Outgoing, PairInfo};
+use crate::model::{Appearance, Snapshot, Visibility};
+
+type Res<T> = Result<T, String>;
+type Eng<'a> = State<'a, Arc<Engine>>;
+
+fn msg(err: impl std::fmt::Display) -> String {
+    err.to_string()
+}
+
+/// Opens the system settings where One Drop gets local network access.
+/// macOS 26 and later have no link straight to the Local Network page and
+/// stop at Privacy & Security, one click away; the banner says where to go.
+#[tauri::command]
+pub async fn open_network_settings(app: AppHandle) -> Res<()> {
+    #[cfg(target_os = "macos")]
+    {
+        app.opener()
+            .open_url(
+                "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_LocalNetwork",
+                None::<&str>,
+            )
+            .map_err(msg)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = app;
+        Err("Open your system's network settings and allow One Drop.".into())
+    }
+}
+
+#[tauri::command]
+pub async fn get_state(engine: Eng<'_>) -> Res<Snapshot> {
+    Ok(engine.snapshot())
+}
+
+#[tauri::command]
+pub async fn send_paths(engine: Eng<'_>, peer_id: String, paths: Vec<String>) -> Res<String> {
+    let paths = paths.into_iter().map(PathBuf::from).collect();
+    engine.send_to(&peer_id, Outgoing::Paths(paths)).map_err(msg)
+}
+
+/// Opens the system picker, then sends what was picked. `None` if the user
+/// closed the picker.
+#[tauri::command]
+pub async fn pick_and_send(
+    app: AppHandle,
+    engine: Eng<'_>,
+    peer_id: String,
+    folder: bool,
+) -> Res<Option<String>> {
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        let dialog = app.dialog().file();
+        if folder {
+            dialog
+                .set_title("Choose a folder to send")
+                .blocking_pick_folder()
+                .map(|p| vec![p])
+        } else {
+            dialog
+                .set_title("Choose files to send")
+                .blocking_pick_files()
+        }
+    })
+    .await
+    .map_err(msg)?;
+    let Some(picked) = picked else {
+        return Ok(None);
+    };
+    let paths: Vec<PathBuf> = picked.into_iter().filter_map(|p| p.into_path().ok()).collect();
+    engine
+        .send_to(&peer_id, Outgoing::Paths(paths))
+        .map(Some)
+        .map_err(msg)
+}
+
+#[tauri::command]
+pub async fn send_text(engine: Eng<'_>, peer_id: String, text: String) -> Res<String> {
+    engine.send_to(&peer_id, Outgoing::Text(text)).map_err(msg)
+}
+
+#[tauri::command]
+pub async fn respond_offer(engine: Eng<'_>, id: String, accept: bool, trust: bool) -> Res<()> {
+    engine.respond(&id, accept, trust).map_err(msg)
+}
+
+#[tauri::command]
+pub async fn pause_transfer(engine: Eng<'_>, id: String) -> Res<()> {
+    engine.pause(&id).map_err(msg)
+}
+
+#[tauri::command]
+pub async fn resume_transfer(engine: Eng<'_>, id: String) -> Res<()> {
+    engine.resume(&id).map_err(msg)
+}
+
+#[tauri::command]
+pub async fn cancel_transfer(engine: Eng<'_>, id: String) -> Res<()> {
+    engine.cancel(&id).map_err(msg)
+}
+
+#[tauri::command]
+pub async fn remove_item(engine: Eng<'_>, id: String) -> Res<()> {
+    engine.remove(&id);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn clear_history(engine: Eng<'_>) -> Res<()> {
+    engine.clear_history();
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn open_item(app: AppHandle, engine: Eng<'_>, id: String) -> Res<()> {
+    let path = engine.item_path(&id).map_err(msg)?;
+    app.opener()
+        .open_path(path.to_string_lossy(), None::<&str>)
+        .map_err(msg)
+}
+
+#[tauri::command]
+pub async fn reveal_item(app: AppHandle, engine: Eng<'_>, id: String) -> Res<()> {
+    let path = engine.item_path(&id).map_err(msg)?;
+    app.opener().reveal_item_in_dir(path).map_err(msg)
+}
+
+#[tauri::command]
+pub async fn copy_text(app: AppHandle, engine: Eng<'_>, id: String) -> Res<()> {
+    let text = engine.item_text(&id).map_err(msg)?;
+    app.clipboard().write_text(text).map_err(msg)
+}
+
+#[tauri::command]
+pub async fn set_name(engine: Eng<'_>, name: String) -> Res<()> {
+    engine.set_name(&name);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn set_appearance(engine: Eng<'_>, appearance: Appearance) -> Res<()> {
+    engine.set_appearance(appearance);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn set_visibility(engine: Eng<'_>, visibility: Visibility) -> Res<()> {
+    engine.set_visibility(visibility);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn set_auto_accept(engine: Eng<'_>, on: bool) -> Res<()> {
+    engine.set_auto_accept(on);
+    Ok(())
+}
+
+/// Lets the user pick where received files go. `false` if they closed the
+/// picker.
+#[tauri::command]
+pub async fn choose_save_dir(app: AppHandle, engine: Eng<'_>) -> Res<bool> {
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        app.dialog()
+            .file()
+            .set_title("Where should received files go?")
+            .blocking_pick_folder()
+    })
+    .await
+    .map_err(msg)?;
+    let Some(dir) = picked.and_then(|p| p.into_path().ok()) else {
+        return Ok(false);
+    };
+    engine.set_save_dir(dir).map_err(msg)?;
+    Ok(true)
+}
+
+#[tauri::command]
+pub async fn untrust(engine: Eng<'_>, id: String) -> Res<()> {
+    engine.untrust(&id);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn pair_info(engine: Eng<'_>) -> Res<PairInfo> {
+    engine.pair_info().map_err(msg)
+}
+
+#[tauri::command]
+pub async fn add_address(engine: Eng<'_>, address: String) -> Res<String> {
+    engine.add_address(&address).map_err(msg)
+}

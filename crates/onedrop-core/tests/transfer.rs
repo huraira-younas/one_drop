@@ -249,4 +249,181 @@ async fn resumes_after_the_connection_drops() {
     assert!(outcome.resumed_bytes < outcome.total_bytes);
     assert_same(&big, &rig.save_dir.join("movie.bin"));
     assert_eq!(rig.partial_files_left(), 0);
+    assert!(
+        !rig.save_dir.join(PARTIAL_DIR).exists(),
+        "an empty partial folder was left in the save folder"
+    );
+}
+
+/// A receiver whose offers are answered by `decide`, kept behind an `Arc` so
+/// a test can call `cancel` on it.
+async fn custom_receiver(
+    save_dir: PathBuf,
+    decide: bool,
+) -> (
+    std::sync::Arc<Receiver>,
+    SocketAddr,
+    Fingerprint,
+    mpsc::UnboundedReceiver<Event>,
+) {
+    let id = Identity::generate().unwrap();
+    let fp = id.fingerprint();
+    let endpoint = server_endpoint(&id, 0).unwrap();
+    let port = endpoint.local_addr().unwrap().port();
+    let (tx, mut rx) = events::channel();
+    let receiver = std::sync::Arc::new(Receiver::new(
+        endpoint,
+        ReceiverConfig {
+            save_dir,
+            device: local_device_info(&id, Some("Receiver"), DeviceKind::Cli),
+        },
+        tx,
+    ));
+    let run = receiver.clone();
+    tokio::spawn(async move { run.run().await });
+    let (out_tx, out_rx) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Some(event) = rx.recv().await {
+            if let Event::IncomingOffer { respond, .. } = event {
+                let _ = respond.send(decide);
+                continue;
+            }
+            let _ = out_tx.send(event);
+        }
+    });
+    (
+        receiver,
+        SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
+        fp,
+        out_rx,
+    )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_declined_offer_comes_back_as_declined() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_receiver, addr, fp, _events) = custom_receiver(dir.path().join("inbox"), false).await;
+    let sender = Identity::generate().unwrap();
+    let info = local_device_info(&sender, Some("Sender"), DeviceKind::Cli);
+    let (tx, _rx) = events::channel();
+    let err = send(
+        &sender,
+        &info,
+        &client_endpoint().unwrap(),
+        addr,
+        Some(fp),
+        Payload::Text("hello".into()),
+        &SendOptions::default(),
+        &tx,
+    )
+    .await
+    .unwrap_err();
+    let declined = err
+        .downcast_ref::<onedrop_core::send::Declined>()
+        .unwrap_or_else(|| panic!("expected Declined, got {err:#}"));
+    assert_eq!(declined.peer, "Receiver");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_receiver_can_stop_a_transfer_and_it_resumes_later() {
+    let dir = tempfile::tempdir().unwrap();
+    let save_dir = dir.path().join("inbox");
+    let src = dir.path().join("big.bin");
+    fs::write(&src, noise(48 << 20, 9)).unwrap();
+    let (receiver, addr, fp, mut events) = custom_receiver(save_dir.clone(), true).await;
+
+    // Stop the transfer as soon as the receiver starts it.
+    let stopper = {
+        let receiver = receiver.clone();
+        tokio::spawn(async move {
+            while let Some(event) = events.recv().await {
+                if let Event::TransferStarted { transfer_id, .. } = event {
+                    assert!(receiver.cancel(transfer_id));
+                    return events;
+                }
+            }
+            panic!("no TransferStarted");
+        })
+    };
+
+    let sender = Identity::generate().unwrap();
+    let info = local_device_info(&sender, Some("Sender"), DeviceKind::Cli);
+    let opts = small_chunks();
+    let attempt = |payload| {
+        let (tx, _rx) = events::channel();
+        let (sender, info, opts) = (&sender, &info, &opts);
+        async move {
+            send(
+                sender,
+                info,
+                &client_endpoint().unwrap(),
+                addr,
+                Some(fp),
+                payload,
+                opts,
+                &tx,
+            )
+            .await
+        }
+    };
+    let err = attempt(Payload::Paths(vec![src.clone()])).await.unwrap_err();
+    assert!(
+        format!("{err:#}").contains("cancelled"),
+        "expected a cancel, got {err:#}"
+    );
+    let mut events = stopper.await.unwrap();
+    // Unknown or finished transfers cannot be cancelled.
+    assert!(!receiver.cancel(onedrop_proto::TransferId([0; 16])));
+
+    let outcome = attempt(Payload::Paths(vec![src.clone()])).await.unwrap();
+    assert_eq!(outcome.total_bytes, 48 << 20);
+    assert_same(&src, &save_dir.join("big.bin"));
+    while let Ok(event) = events.try_recv() {
+        drop(event);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_name_and_folder_apply_to_the_next_transfer() {
+    let dir = tempfile::tempdir().unwrap();
+    let (receiver, addr, fp, _events) = custom_receiver(dir.path().join("first"), true).await;
+    let second = dir.path().join("second");
+    receiver.set_save_dir(second.clone());
+    let src = dir.path().join("note.txt");
+    fs::write(&src, b"hi").unwrap();
+
+    let sender = Identity::generate().unwrap();
+    let info = local_device_info(&sender, Some("Sender"), DeviceKind::Cli);
+    let renamed = DeviceInfo {
+        name: "Renamed".into(),
+        ..receiver_info_placeholder(&fp)
+    };
+    receiver.set_device(renamed);
+    let (tx, mut rx) = events::channel();
+    let outcome = send(
+        &sender,
+        &info,
+        &client_endpoint().unwrap(),
+        addr,
+        Some(fp),
+        Payload::Paths(vec![src]),
+        &SendOptions::default(),
+        &tx,
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome.peer.name, "Renamed");
+    assert!(second.join("note.txt").exists());
+    while rx.try_recv().is_ok() {}
+}
+
+/// Device info for the identity behind `fp`, as `local_device_info` makes it.
+fn receiver_info_placeholder(fp: &Fingerprint) -> DeviceInfo {
+    DeviceInfo {
+        id: fp.device_id(),
+        name: String::new(),
+        kind: DeviceKind::Cli,
+        os: onedrop_core::current_os(),
+        app_version: onedrop_core::APP_VERSION.to_owned(),
+    }
 }

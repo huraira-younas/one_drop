@@ -10,7 +10,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail, ensure};
@@ -18,7 +18,8 @@ use onedrop_proto::chunk::{chunk_count, chunk_hash, chunk_len, chunk_offset, roo
 use onedrop_proto::path::sanitize_rel_path;
 use onedrop_proto::resume::resume_key;
 use onedrop_proto::{
-    Accept, AcceptFile, ChunkBitmap, ChunkHeader, ChunkNack, ChunkRange, Control, Decline,
+    Accept, AcceptFile, Cancel, CancelReason, ChunkBitmap, ChunkHeader, ChunkNack, ChunkRange,
+    Control, Decline,
     DeclineReason, DeviceId, DeviceInfo, EntryKind, ErrorCode, ErrorMsg, FileResult, Fingerprint,
     MAX_CHUNK_HEADER_FRAME, OfferEntry, OfferPayload, STREAM_KIND_DATA, TransferId,
 };
@@ -55,11 +56,28 @@ pub struct Receiver {
 }
 
 struct Ctx {
-    save_dir: PathBuf,
-    device: DeviceInfo,
+    save_dir: RwLock<PathBuf>,
+    device: RwLock<DeviceInfo>,
     events: EventTx,
     /// One live connection per peer device; a new one replaces the old.
     peers: Mutex<HashMap<DeviceId, PeerSlot>>,
+    /// Transfers that are moving data, so the user can stop one.
+    active: Mutex<HashMap<TransferId, ActiveTransfer>>,
+}
+
+struct ActiveTransfer {
+    conn: Connection,
+    ctl: mpsc::UnboundedSender<Control>,
+}
+
+impl Ctx {
+    fn save_dir(&self) -> PathBuf {
+        self.save_dir.read().expect("save_dir lock").clone()
+    }
+
+    fn device(&self) -> DeviceInfo {
+        self.device.read().expect("device lock").clone()
+    }
 }
 
 struct PeerSlot {
@@ -72,16 +90,55 @@ impl Receiver {
         Self {
             endpoint,
             ctx: Arc::new(Ctx {
-                save_dir: config.save_dir,
-                device: config.device,
+                save_dir: RwLock::new(config.save_dir),
+                device: RwLock::new(config.device),
                 events,
                 peers: Mutex::new(HashMap::new()),
+                active: Mutex::new(HashMap::new()),
             }),
         }
     }
 
     pub fn endpoint(&self) -> &Endpoint {
         &self.endpoint
+    }
+
+    /// Where later transfers are saved; transfers already running keep
+    /// their folder.
+    pub fn set_save_dir(&self, dir: PathBuf) {
+        *self.ctx.save_dir.write().expect("save_dir lock") = dir;
+    }
+
+    /// How this device introduces itself to later connections.
+    pub fn set_device(&self, device: DeviceInfo) {
+        *self.ctx.device.write().expect("device lock") = device;
+    }
+
+    /// Stops a transfer that is receiving data: tells the sender, then
+    /// closes the connection. What already arrived stays, so the sender can
+    /// resume later. Returns false if no such transfer is running.
+    pub fn cancel(&self, transfer_id: TransferId) -> bool {
+        let Some(active) = self
+            .ctx
+            .active
+            .lock()
+            .expect("active lock")
+            .remove(&transfer_id)
+        else {
+            return false;
+        };
+        let _ = active.ctl.send(Control::Cancel(Cancel {
+            transfer_id,
+            reason: CancelReason::User,
+        }));
+        tokio::spawn(async move {
+            // Give the control writer a moment to deliver the Cancel.
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            active
+                .conn
+                .close(VarInt::from_u32(CLOSE_ERROR), b"cancelled by the receiver");
+        });
+        true
     }
 
     /// Accepts connections until the endpoint is closed.
@@ -142,7 +199,7 @@ async fn handle_incoming(incoming: quinn::Incoming, ctx: Arc<Ctx>) -> Result<()>
 
 async fn session(conn: &Connection, peer_fp: Fingerprint, ctx: &Ctx) -> Result<()> {
     let (mut send, mut recv) = conn.accept_bi().await?;
-    let peer = exchange_hello(&mut send, &mut recv, &ctx.device, &peer_fp).await?;
+    let peer = exchange_hello(&mut send, &mut recv, &ctx.device(), &peer_fp).await?;
     emit(
         &ctx.events,
         Event::Connected {
@@ -264,13 +321,14 @@ async fn receive_files(
     entries: Vec<OfferEntry>,
     total_bytes: u64,
 ) -> Result<()> {
-    let save_dir = ctx.save_dir.clone();
+    let save_dir = ctx.save_dir();
+    let partial_dir = save_dir.join(PARTIAL_DIR);
     let peer_id = peer.id;
     let prepared =
         spawn_blocking(move || prepare_files(&save_dir, &peer_id, &entries, total_bytes)).await??;
     if prepared.no_space {
         decline(conn, &mut send, transfer_id, DeclineReason::NoSpace).await;
-        bail!("not enough free space in {}", ctx.save_dir.display());
+        bail!("not enough free space in {}", ctx.save_dir().display());
     }
 
     write_control(
@@ -314,6 +372,13 @@ async fn receive_files(
         pending: AtomicUsize::new(pending),
         all_saved: Notify::new(),
     });
+    ctx.active.lock().expect("active lock").insert(
+        transfer_id,
+        ActiveTransfer {
+            conn: conn.clone(),
+            ctl: session.ctl.clone(),
+        },
+    );
     if pending == 0 {
         session.send_ctl(Control::TransferDone(transfer_id));
         session.all_saved.notify_one();
@@ -375,6 +440,9 @@ async fn receive_files(
         }
     };
 
+    // Drop our handle on the control queue too, or the writer never ends.
+    ctx.active.lock().expect("active lock").remove(&transfer_id);
+
     if outcome.is_ok() {
         wait_for_close(conn).await;
         conn.close(VarInt::from_u32(CLOSE_DONE), b"done");
@@ -387,6 +455,11 @@ async fn receive_files(
     reader.abort();
     drop(session);
     let _ = writer.await;
+    if outcome.is_ok() {
+        // Leave no empty hidden folder behind in the user's save folder. This
+        // only removes it when empty, so other transfers' partial files stay.
+        let _ = fs::remove_dir(&partial_dir);
+    }
     outcome
 }
 

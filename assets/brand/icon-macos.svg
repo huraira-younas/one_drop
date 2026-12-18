@@ -1,0 +1,17 @@
+<!-- One Drop app icon, "Wi-Fi Drop", on Apple's macOS grid: an 824 px tile
+     centred on a 1024 px canvas, with a soft shadow. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#0F172A" flood-opacity=".3"/>
+    </filter>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="#2563EB" filter="url(#shadow)"/>
+  <g transform="translate(100 100) scale(8.24)">
+    <circle cx="50" cy="59" r="38" fill="none" stroke="#FFFFFF" stroke-opacity=".08" stroke-width="1.2"/>
+    <circle cx="50" cy="59" r="29" fill="none" stroke="#FFFFFF" stroke-opacity=".15" stroke-width="1.2"/>
+    <path d="M50 20C44.5 29 30 42 30 59a20 20 0 0 0 40 0C70 42 55.5 29 50 20z" fill="#FFFFFF"/>
+    <circle cx="50" cy="66" r="3.4" fill="#2563EB"/>
+    <path d="M43.49 60.54A8.5 8.5 0 0 1 56.51 60.54M38.51 56.36A15 15 0 0 1 61.49 56.36" fill="none" stroke="#2563EB" stroke-width="3.4" stroke-linecap="round"/>
+  </g>
+</svg>

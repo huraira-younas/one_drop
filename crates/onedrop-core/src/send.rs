@@ -20,7 +20,8 @@ use onedrop_proto::chunk::{
 };
 use onedrop_proto::frame::encode_frame;
 use onedrop_proto::{
-    Accept, ChunkBitmap, ChunkHeader, Control, DEFAULT_CHUNK_SIZE, DeviceInfo, EntryKind, FileDone,
+    Accept, ChunkBitmap, ChunkHeader, Control, DEFAULT_CHUNK_SIZE, DeclineReason, DeviceInfo,
+    EntryKind, FileDone,
     Fingerprint, MAX_CHUNK_HEADER_FRAME, Offer, OfferEntry, OfferPayload, STREAM_KIND_DATA,
     TransferId,
 };
@@ -42,6 +43,15 @@ const MAX_FILE_RETRIES: u32 = 3;
 
 /// OS clutter that is never sent from inside a folder.
 const SKIPPED_NAMES: &[&str] = &[".DS_Store", "Thumbs.db", "desktop.ini"];
+
+/// The receiver said no. `send` returns this inside its error, so callers
+/// can tell a refusal from a failure with `err.downcast_ref::<Declined>()`.
+#[derive(Debug, Clone, thiserror::Error)]
+#[error("{peer} declined ({reason:?})")]
+pub struct Declined {
+    pub peer: String,
+    pub reason: DeclineReason,
+}
 
 /// What to send.
 #[derive(Debug, Clone)]
@@ -170,7 +180,13 @@ async fn run(
         .map_err(|_| anyhow!("{} did not answer", peer.name))??;
     let accept = match reply {
         Some(Control::Accept(accept)) => accept,
-        Some(Control::Decline(d)) => bail!("{} declined ({:?})", peer.name, d.reason),
+        Some(Control::Decline(d)) => {
+            return Err(Declined {
+                peer: peer.name.clone(),
+                reason: d.reason,
+            }
+            .into());
+        }
         Some(Control::Error(e)) => bail!("{} refused: {:?}: {}", peer.name, e.code, e.message),
         Some(other) => bail!("expected Accept or Decline, got {other:?}"),
         None => bail!("{} closed the connection", peer.name),

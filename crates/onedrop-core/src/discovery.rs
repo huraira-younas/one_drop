@@ -21,6 +21,19 @@ pub struct Peer {
     pub device: DeviceInfo,
     pub fingerprint: Fingerprint,
     pub addrs: Vec<SocketAddr>,
+    /// The peer asks to be shown only to devices that trust it. This is a
+    /// courtesy flag in a public record, not access control: the peer also
+    /// declines offers from devices it does not trust.
+    pub trusted_only: bool,
+}
+
+/// A change seen by [`Watcher`].
+#[derive(Debug, Clone)]
+pub enum PeerEvent {
+    /// A peer appeared or its record changed (name, addresses, flags).
+    Found(Peer),
+    /// A peer stopped advertising, or its record expired.
+    Lost(DeviceId),
 }
 
 /// Keeps this device advertised until dropped.
@@ -38,7 +51,54 @@ impl Drop for Advertiser {
 
 /// Starts advertising `device` on all interfaces at `port`.
 pub fn advertise(device: &DeviceInfo, fingerprint: &Fingerprint, port: u16) -> Result<Advertiser> {
+    advertise_with(device, fingerprint, port, false)
+}
+
+/// Like [`advertise`]; `trusted_only` asks browsers that do not trust this
+/// device to leave it out of their lists.
+pub fn advertise_with(
+    device: &DeviceInfo,
+    fingerprint: &Fingerprint,
+    port: u16,
+    trusted_only: bool,
+) -> Result<Advertiser> {
     let daemon = ServiceDaemon::new().context("starting mDNS")?;
+    let info = service_info(device, fingerprint, port, trusted_only)?;
+    let fullname = info.get_fullname().to_owned();
+    daemon.register(info).context("registering mDNS service")?;
+    Ok(Advertiser { daemon, fullname })
+}
+
+impl Advertiser {
+    /// Re-announces with new details (a new name, port or flag) on the same
+    /// mDNS daemon, so browsers see an update rather than the device leaving
+    /// and coming back.
+    pub fn update(
+        &mut self,
+        device: &DeviceInfo,
+        fingerprint: &Fingerprint,
+        port: u16,
+        trusted_only: bool,
+    ) -> Result<()> {
+        let info = service_info(device, fingerprint, port, trusted_only)?;
+        let fullname = info.get_fullname().to_owned();
+        if fullname != self.fullname {
+            let _ = self.daemon.unregister(&self.fullname);
+        }
+        self.daemon
+            .register(info)
+            .context("registering mDNS service")?;
+        self.fullname = fullname;
+        Ok(())
+    }
+}
+
+fn service_info(
+    device: &DeviceInfo,
+    fingerprint: &Fingerprint,
+    port: u16,
+    trusted_only: bool,
+) -> Result<ServiceInfo> {
     let id = device.id.to_hex();
     let instance = format!("{} {}", device.name, &id[..6]);
     let host = format!("onedrop-{}.local.", &id[..12]);
@@ -49,15 +109,12 @@ pub fn advertise(device: &DeviceInfo, fingerprint: &Fingerprint, port: u16) -> R
         ("t", kind_str(device.kind).to_owned()),
         ("os", os_str(device.os).to_owned()),
         ("fp", fingerprint.to_hex()),
+        ("vis", if trusted_only { "trusted" } else { "all" }.to_owned()),
     ]
     .into_iter()
     .map(|(k, v)| (k.to_owned(), v))
     .collect();
-    let info =
-        ServiceInfo::new(MDNS_SERVICE, &instance, &host, "", port, props)?.enable_addr_auto();
-    let fullname = info.get_fullname().to_owned();
-    daemon.register(info).context("registering mDNS service")?;
-    Ok(Advertiser { daemon, fullname })
+    Ok(ServiceInfo::new(MDNS_SERVICE, &instance, &host, "", port, props)?.enable_addr_auto())
 }
 
 /// Listens for `duration` and returns the peers found, excluding `me`.
@@ -87,6 +144,62 @@ pub async fn browse(duration: Duration, me: Option<DeviceId>) -> Result<Vec<Peer
     let mut peers: Vec<Peer> = peers.into_values().collect();
     peers.sort_by(|a, b| a.device.name.cmp(&b.device.name));
     Ok(peers)
+}
+
+/// Browses until dropped, reporting peers as they come and go.
+pub struct Watcher {
+    daemon: ServiceDaemon,
+    events: mdns_sd::Receiver<ServiceEvent>,
+    me: Option<DeviceId>,
+    /// mDNS instance name to device; one device can briefly have two
+    /// instances while it renames itself.
+    instances: HashMap<String, DeviceId>,
+}
+
+impl Drop for Watcher {
+    fn drop(&mut self) {
+        let _ = self.daemon.stop_browse(MDNS_SERVICE);
+        let _ = self.daemon.shutdown();
+    }
+}
+
+/// Starts browsing for peers, leaving out `me`.
+pub fn watch(me: Option<DeviceId>) -> Result<Watcher> {
+    let daemon = ServiceDaemon::new().context("starting mDNS")?;
+    let events = daemon.browse(MDNS_SERVICE)?;
+    Ok(Watcher {
+        daemon,
+        events,
+        me,
+        instances: HashMap::new(),
+    })
+}
+
+impl Watcher {
+    /// The next change, or `None` once the mDNS daemon has stopped.
+    pub async fn next(&mut self) -> Option<PeerEvent> {
+        loop {
+            match self.events.recv_async().await.ok()? {
+                ServiceEvent::ServiceResolved(service) => {
+                    if let Some(peer) = parse(&service)
+                        && Some(peer.device.id) != self.me
+                    {
+                        self.instances
+                            .insert(service.get_fullname().to_owned(), peer.device.id);
+                        return Some(PeerEvent::Found(peer));
+                    }
+                }
+                ServiceEvent::ServiceRemoved(_, fullname) => {
+                    if let Some(id) = self.instances.remove(&fullname)
+                        && !self.instances.values().any(|other| *other == id)
+                    {
+                        return Some(PeerEvent::Lost(id));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
 }
 
 fn parse(service: &mdns_sd::ResolvedService) -> Option<Peer> {
@@ -122,6 +235,7 @@ fn parse(service: &mdns_sd::ResolvedService) -> Option<Peer> {
         },
         fingerprint,
         addrs,
+        trusted_only: service.get_property_val_str("vis") == Some("trusted"),
     })
 }
 

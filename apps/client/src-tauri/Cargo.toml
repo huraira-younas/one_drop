@@ -1,0 +1,33 @@
+[package]
+name = "onedrop-app"
+description = "One Drop app shell: the engine behind the React UI, for desktop and mobile."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+# The suffix keeps the library apart from the binary on Windows.
+name = "onedrop_app_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+anyhow = "1.0.105"
+dirs = "7.0.0"
+if-addrs = "0.16.0"
+onedrop-core = { path = "../../../crates/onedrop-core" }
+onedrop-proto = { path = "../../../crates/onedrop-proto" }
+qrcode = { version = "0.15", default-features = false }
+quinn = { version = "0.11.12", default-features = false }
+serde.workspace = true
+serde_json = "1"
+tauri = { version = "2", features = [] }
+tauri-plugin-clipboard-manager = "2"
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "sync", "time"] }
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }

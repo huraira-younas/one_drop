@@ -1,0 +1,222 @@
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import type { Ctx } from './App';
+import { api } from './api';
+import { Icon } from './icons';
+import { label, sizeLabel } from './format';
+import type { Item, PairInfo, Peer } from './types';
+
+/** A modal: a centred card on desktop, a bottom sheet on phones. Escape or
+ *  a click outside closes it. It animates out first; `close` runs after.
+ *  `children` gets `dismiss`, the way to close it from inside. */
+function Dialog({
+  title,
+  close,
+  wide,
+  gone,
+  children,
+}: {
+  title: string;
+  close: () => void;
+  wide?: boolean;
+  /** Close now: what it was about is over. */
+  gone?: boolean;
+  children: (dismiss: () => void) => ReactNode;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [out, setOut] = useState(false);
+  const closeRef = useRef(close);
+  closeRef.current = close;
+  const dismiss = useCallback(() => setOut(true), []);
+
+  useEffect(() => {
+    if (gone) dismiss();
+  }, [gone, dismiss]);
+
+  // Closes when the exit animation ends, or soon anyway if it never runs.
+  useEffect(() => {
+    if (!out) return;
+    const t = window.setTimeout(() => closeRef.current(), 450);
+    return () => window.clearTimeout(t);
+  }, [out]);
+
+  useEffect(() => {
+    const prev = document.activeElement as HTMLElement | null;
+    const first = ref.current?.querySelector<HTMLElement>('textarea, input, button.primary, button');
+    first?.focus({ preventScroll: true });
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && dismiss();
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      prev?.focus?.({ preventScroll: true });
+    };
+  }, [dismiss]);
+
+  return (
+    <div
+      className={'overlay' + (out ? ' out' : '')}
+      onMouseDown={(e) => e.target === e.currentTarget && dismiss()}
+      onAnimationEnd={(e) => out && e.target === e.currentTarget && closeRef.current()}
+    >
+      <div ref={ref} className={'dialog' + (wide ? ' wide' : '')} role="dialog" aria-modal="true" aria-label={title}>
+        <span className="grab" aria-hidden="true" />
+        {children(dismiss)}
+      </div>
+    </div>
+  );
+}
+
+export function OfferDialog({ ctx, item, close }: { ctx: Ctx; item: Item; close: () => void }) {
+  const [trust, setTrust] = useState(false);
+  const [answered, setAnswered] = useState(false);
+  const icon = item.kind === 'text' ? 'text' : item.kind;
+  return (
+    <Dialog title="Incoming" close={close} gone={!answered && item.status !== 'waiting'}>
+      {(dismiss) => {
+        const answer = (accept: boolean) => {
+          setAnswered(true);
+          ctx.run(api.respond(item.id, accept, accept && trust));
+          dismiss();
+        };
+        return (
+          <>
+      <h2>{item.peerName} wants to send you</h2>
+      <div className="offer-what">
+        <span className="tile">
+          <Icon name={icon} />
+        </span>
+        <div style={{ minWidth: 0 }}>
+          <div style={{ fontWeight: 600, overflowWrap: 'anywhere' }}>{label(item)}</div>
+          <div className="subtle" style={{ fontSize: 13 }}>
+            {sizeLabel(item)}
+          </div>
+        </div>
+      </div>
+      {item.code && (
+        <div className="code-box">
+          <div className="hint">{item.peerName} should show the same code</div>
+          <div className="code">{item.code}</div>
+        </div>
+      )}
+      <label className="choice" style={{ color: 'var(--text2)' }}>
+        <input type="checkbox" checked={trust} onChange={() => setTrust(!trust)} />
+        Always accept from {item.peerName}
+      </label>
+      <div className="two">
+        <button className="btn" style={{ borderColor: 'var(--line-strong)' }} onClick={() => answer(false)}>
+          Decline
+        </button>
+        <button className="btn primary" onClick={() => answer(true)}>
+          Accept
+        </button>
+      </div>
+      <button className="btn ghost sm" onClick={dismiss}>
+        Decide later
+      </button>
+          </>
+        );
+      }}
+    </Dialog>
+  );
+}
+
+export function TextDialog({ ctx, peer, close }: { ctx: Ctx; peer: Peer; close: () => void }) {
+  const [text, setText] = useState('');
+  return (
+    <Dialog title="Send text" close={close} wide>
+      {(dismiss) => {
+        const send = async () => {
+          if (!text.trim()) return;
+          const id = await ctx.run(api.sendText(peer.id, text));
+          if (id) {
+            ctx.flash(`Text sent to ${peer.name}`);
+            dismiss();
+          }
+        };
+        return (
+          <>
+      <h2>Send text to {peer.name}</h2>
+      <label className="field">
+        Text, a link or a note
+        <textarea
+          className="input"
+          rows={4}
+          value={text}
+          placeholder="meeting 5 baje, Room 3"
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => e.key === 'Enter' && (e.metaKey || e.ctrlKey) && send()}
+        />
+      </label>
+      <div className="actions" style={{ justifyContent: 'flex-end' }}>
+        <button className="btn" onClick={dismiss}>
+          Cancel
+        </button>
+        <button className="btn primary" disabled={!text.trim()} onClick={send}>
+          Send
+        </button>
+      </div>
+          </>
+        );
+      }}
+    </Dialog>
+  );
+}
+
+export function PairDialog({ ctx, close }: { ctx: Ctx; close: () => void }) {
+  const [info, setInfo] = useState<PairInfo | null>(null);
+  const [address, setAddress] = useState('');
+  useEffect(() => {
+    ctx.run(api.pairInfo()).then((i) => i && setInfo(i));
+  }, []);
+  const size = info?.qrSize ?? 21;
+  return (
+    <Dialog title="Connect a device" close={close}>
+      {(dismiss) => {
+        const connect = async () => {
+          const id = await ctx.run(api.addAddress(address));
+          if (id) {
+            ctx.pick(id);
+            ctx.flash(`Added ${address.trim()}. Send something to connect.`);
+            dismiss();
+          }
+        };
+        return (
+          <>
+      <h2>Connect a device</h2>
+      {info && (
+        <svg className="qr swap" role="img" aria-label="QR code with this device's address" viewBox={`-2 -2 ${size + 4} ${size + 4}`} width="196" height="196" shapeRendering="crispEdges">
+          <rect x="-2" y="-2" width={size + 4} height={size + 4} fill="#FFFFFF" />
+          <path d={info.qrPath} fill="#0F172A" />
+        </svg>
+      )}
+      <p className="muted" style={{ textAlign: 'center' }}>
+        On a phone, scanning this will connect straight away. On a computer, type this device’s address there:{' '}
+        <span className="mono selectable" style={{ color: 'var(--text)' }}>
+          {info?.addresses.join(', ') || '…'}
+        </span>
+      </p>
+      <label className="field">
+        Or type the other device’s address
+        <span className="actions">
+          <input
+            className="input mono"
+            style={{ flex: '1 1 auto' }}
+            placeholder="192.168.1.50"
+            inputMode="decimal"
+            value={address}
+            onChange={(e) => setAddress(e.target.value)}
+            onKeyDown={(e) => e.key === 'Enter' && connect()}
+          />
+          <button className="btn primary" disabled={!address.trim()} onClick={connect}>
+            Connect
+          </button>
+        </span>
+      </label>
+      <button className="btn ghost sm" onClick={dismiss}>
+        Close
+      </button>
+          </>
+        );
+      }}
+    </Dialog>
+  );
+}
