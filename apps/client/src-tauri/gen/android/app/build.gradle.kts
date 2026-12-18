@@ -60,8 +60,11 @@ android {
         }
         getByName("release") {
             signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+            // R8 breaks the QR scanner (CameraX and ML Kit) in release
+            // builds: scanning crashed with a NullPointerException. The
+            // unshrunk app is a little larger and works like debug builds.
             optimization {
-               enable = true
+               enable = false
             }
             proguardFiles(
                 *fileTree(".") {
