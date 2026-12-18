@@ -9,6 +9,8 @@ const MB = 1024 * 1024;
 
 export function createMock() {
   const now = Date.now();
+  // Add ?phone to the address to preview the app as it looks on a phone.
+  const phone = new URLSearchParams(location.search).has('phone');
   const peers: Peer[] = [
     { id: 'fox', name: 'Blue Fox', os: 'windows', kind: 'desktop', addrs: ['192.168.1.14:47820'], trusted: true, manual: false },
     { id: 'lynx', name: 'Bold Lynx', os: 'android', kind: 'mobile', addrs: ['192.168.1.22:47820'], trusted: false, manual: false },
@@ -34,8 +36,8 @@ export function createMock() {
     me: {
       id: 'me',
       name: 'Calm Heron',
-      os: 'macos',
-      kind: 'desktop',
+      os: phone ? 'ios' : 'macos',
+      kind: phone ? 'mobile' : 'desktop',
       fingerprint: '41B9 6CCE 9A29 082C',
       addresses: ['192.168.1.8:47820'],
       version: '0.1.0',
@@ -57,7 +59,7 @@ export function createMock() {
       item({ id: 't8', name: 'Lecture recordings', kind: 'folder', count: 24, dir: 'in', peerId: 'owl', status: 'active', totalBytes: 3400 * MB, doneBytes: 600 * MB, speed: 31 * MB }),
       item({ id: 't2', name: 'Photos from Hunza', kind: 'folder', count: 148, dir: 'in', peerId: 'lynx', status: 'waiting', totalBytes: 1126 * MB, code: '157 447' }),
       item({ id: 't3', name: 'build-logs', kind: 'folder', count: 2041, peerId: 'panda', status: 'interrupted', totalBytes: 412 * MB, doneBytes: 152 * MB, error: 'The connection to Red Panda dropped' }),
-      item({ id: 't4', name: 'bhai photos bhej raha hoon', kind: 'text', text: 'bhai photos bhej raha hoon', dir: 'in', peerId: 'lynx', status: 'done', at: now - 40 * 60e3 }),
+      item({ id: 't4', name: 'Sending the photos now', kind: 'text', text: 'Sending the photos now', dir: 'in', peerId: 'lynx', status: 'done', at: now - 40 * 60e3 }),
       item({ id: 't5', name: 'design-handoff.zip', peerId: 'panda', status: 'done', totalBytes: 860 * MB, doneBytes: 860 * MB, at: now - 3 * 3600e3 }),
       item({ id: 't6', name: 'report-q4.pdf', dir: 'in', peerId: 'owl', status: 'done', totalBytes: 3.2 * MB, doneBytes: 3.2 * MB, at: now - 4 * 3600e3 }),
       item({ id: 't7', name: 'invoice-nov.pdf', peerId: 'owl', status: 'declined', totalBytes: 1.1 * MB, at: now - 26 * 3600e3 }),
