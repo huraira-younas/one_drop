@@ -48,7 +48,9 @@ pub fn run() {
         .manage(update::Found::default())
         // Closing the window keeps One Drop receiving in the tray.
         .on_window_event(|window, event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event
+                && window.try_state::<tray::Installed>().is_some()
+            {
                 api.prevent_close();
                 tray::hide(window);
             }
@@ -61,7 +63,7 @@ pub fn run() {
             engine.start();
             app.manage(engine);
             #[cfg(desktop)]
-            tray::install(app.handle())?;
+            tray::install(app.handle());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

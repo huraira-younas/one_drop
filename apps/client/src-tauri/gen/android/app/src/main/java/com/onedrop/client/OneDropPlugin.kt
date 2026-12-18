@@ -26,6 +26,7 @@ import app.tauri.plugin.JSArray
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 import java.io.File
+import java.util.concurrent.Executors
 
 @InvokeArg
 class OpenFileArgs {
@@ -42,8 +43,31 @@ class KeepArgs {
  * the system file picker (they come as content:// links, not paths), and
  * opening received files in other apps.
  */
+/**
+ * Shares from other apps, kept apart from any one activity: the activity a
+ * share reaches may be newer than the one this plugin was made with.
+ * MainActivity hands them over.
+ */
+object Shares {
+  private var pending: Intent? = null
+
+  fun isShare(intent: Intent?) =
+    intent?.action == Intent.ACTION_SEND || intent?.action == Intent.ACTION_SEND_MULTIPLE
+
+  @Synchronized
+  fun offer(intent: Intent?) {
+    if (isShare(intent)) pending = intent
+  }
+
+  @Synchronized
+  fun take(): Intent? = pending.also { pending = null }
+}
+
 @TauriPlugin
 class OneDropPlugin(private val activity: Activity) : Plugin(activity) {
+
+  /** Opening a file can wait on a cloud download; never on the UI thread. */
+  private val io = Executors.newSingleThreadExecutor()
 
   /** Shows the system file picker; answers with an open file descriptor and
    *  a display name for each chosen file. Rust takes over the descriptors. */
@@ -73,9 +97,11 @@ class OneDropPlugin(private val activity: Activity) : Plugin(activity) {
         data.data?.let { uris.add(it) }
       }
     }
-    val ret = JSObject()
-    ret.put("files", open(uris))
-    invoke.resolve(ret)
+    io.execute {
+      val ret = JSObject()
+      ret.put("files", open(uris))
+      invoke.resolve(ret)
+    }
   }
 
   /** Opens each file for reading; Rust takes over the descriptors. Files in
@@ -138,24 +164,16 @@ class OneDropPlugin(private val activity: Activity) : Plugin(activity) {
 
   // ---- sharing to One Drop from other apps ----
 
-  private var sharedIntent: Intent? = null
-
-  override fun onNewIntent(intent: Intent) {
-    if (isShare(intent)) sharedIntent = intent
-  }
-
-  private fun isShare(intent: Intent?) =
-    intent?.action == Intent.ACTION_SEND || intent?.action == Intent.ACTION_SEND_MULTIPLE
-
   /** What another app shared with One Drop, once: open files, or text. */
   @Command
   fun takeShared(invoke: Invoke) {
-    val intent = sharedIntent ?: activity.intent.takeIf { isShare(it) }
-    sharedIntent = null
-    val ret = JSObject()
-    if (intent != null) {
-      // Never hand the same share over twice, even if the activity is made again.
-      if (isShare(activity.intent)) activity.intent = Intent(Intent.ACTION_MAIN)
+    val intent = Shares.take()
+    if (intent == null) {
+      invoke.resolve(JSObject())
+      return
+    }
+    io.execute {
+      val ret = JSObject()
       val uris = mutableListOf<Uri>()
       val clip = intent.clipData
       if (clip != null) {
@@ -174,8 +192,8 @@ class OneDropPlugin(private val activity: Activity) : Plugin(activity) {
       } else {
         intent.getStringExtra(Intent.EXTRA_TEXT)?.let { ret.put("text", it) }
       }
+      invoke.resolve(ret)
     }
-    invoke.resolve(ret)
   }
 
   private fun displayName(uri: Uri): String {

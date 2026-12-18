@@ -3163,6 +3163,7 @@ dependencies = [
  "anyhow",
  "dirs",
  "if-addrs 0.16.0",
+ "libloading",
  "onedrop-core",
  "onedrop-proto",
  "qrcode",

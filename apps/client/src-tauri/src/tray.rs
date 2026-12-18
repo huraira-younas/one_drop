@@ -5,7 +5,40 @@ use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Manager};
 
-pub fn install(app: &AppHandle) -> tauri::Result<()> {
+/// Present once the icon is up; without it, closing the window quits.
+pub struct Installed;
+
+/// Puts the icon up, unless this system has no place for one.
+pub fn install(app: &AppHandle) {
+    #[cfg(target_os = "linux")]
+    if !indicator_library() {
+        tracing::warn!("no tray: install libayatana-appindicator3 to keep One Drop in the tray");
+        return;
+    }
+    match build(app) {
+        Ok(()) => {
+            app.manage(Installed);
+        }
+        Err(err) => tracing::warn!("no tray icon: {err}"),
+    }
+}
+
+/// The library Linux tray icons need. Without it, making the icon panics.
+#[cfg(target_os = "linux")]
+fn indicator_library() -> bool {
+    [
+        "libayatana-appindicator3.so.1",
+        "libappindicator3.so.1",
+        "libayatana-appindicator3.so",
+        "libappindicator3.so",
+    ]
+    .iter()
+    // SAFETY: these are the libraries the tray loads next anyway; loading
+    // them runs only their own initialisers.
+    .any(|name| unsafe { libloading::Library::new(name) }.is_ok())
+}
+
+fn build(app: &AppHandle) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", "Open One Drop", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit One Drop", true, None::<&str>)?;
     let line = PredefinedMenuItem::separator(app)?;

@@ -113,7 +113,7 @@ Text, links, files and whole folders go straight from one device to another over
 - **QR scanning on Android** uses Google Play services. Phones without them can connect by address.
 - **Files from cloud apps on Android** (Drive, for example) that are not saved on the phone cannot be sent. Save them on the phone first.
 - **Real iPhones:** discovery was tested only in the simulator. On a real iPhone, finding devices needs Apple's multicast entitlement or a native Bonjour bridge. Connecting by address does not.
-- **Background transfers on iPhone:** keep the app open until a transfer finishes. Android keeps going with a notification while you use other apps.
+- **Background transfers on iPhone:** keep the app open until a transfer finishes. Android keeps going with a notification while you use other apps, but only for transfers that start while One Drop is on screen (Android does not let apps start this from the background), and Android 15 and later limit how long it runs each day.
 
 ## How it works
 
@@ -334,7 +334,7 @@ onedrop send --text "Meeting at 5, Room 3" --to "blue fox"
 - **macOS** asks for Local Network access the first time. If it is off, the app shows a banner with a button that opens System Settings.
 - **iOS** asks for Local Network access the first time.
 - **Android** asks to show notifications the first time files move; the notification is what lets a transfer go on while you use other apps. Scanning a QR code asks for the camera.
-- **Quitting on a computer:** closing the window keeps One Drop running so it can receive. Quit from the menu bar or tray icon (or with ⌘Q on a Mac).
+- **Quitting on a computer:** closing the window keeps One Drop running so it can receive. Quit from the menu bar or tray icon (or with ⌘Q on a Mac). Opening One Drop again brings the running window back, and a request from a new device brings it back by itself. On Linux the tray icon needs `libayatana-appindicator3` (GNOME also needs the AppIndicator extension); without the library, closing the window quits.
 - **Firewalls** may ask to allow UDP port `47820`.
 - **A device does not appear?** Both devices must be on the same network, and some guest or public Wi‑Fi networks block devices from seeing each other. Try **Connect by address** or a phone hotspot.
 - **Android emulator:** the emulator sits behind its own NAT. To send to it from the Mac, forward a port and turn off the emulator's Wi‑Fi so replies take the forwarded path:

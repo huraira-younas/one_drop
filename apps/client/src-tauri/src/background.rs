@@ -3,33 +3,60 @@
 //! foreground service with a notification, so the system does not stop the
 //! app when it leaves the screen.
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use tauri::AppHandle;
 
 #[derive(Default)]
 pub struct Busy {
+    inner: Arc<Inner>,
+}
+
+#[derive(Default)]
+struct Inner {
+    /// What was asked for last. A hold that failed to start is not tried
+    /// again until the device has been idle once.
+    wanted: Mutex<bool>,
     held: Mutex<Option<Hold>>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 impl Busy {
     /// Holds the device awake while `busy`, and lets go once it is not.
+    /// Returns at once: starting and stopping can wait on other processes
+    /// or, on Android, on the UI thread.
     pub fn set(&self, app: &AppHandle, busy: bool) {
-        let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
-        if busy == held.is_some() {
-            return;
-        }
-        *held = if busy {
-            match Hold::start(app) {
-                Ok(hold) => Some(hold),
-                Err(err) => {
-                    tracing::warn!("cannot keep the device awake: {err}");
-                    None
-                }
+        {
+            let mut wanted = lock(&self.inner.wanted);
+            if *wanted == busy {
+                return;
             }
-        } else {
-            None
-        };
+            *wanted = busy;
+        }
+        let inner = self.inner.clone();
+        let app = app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let mut held = lock(&inner.held);
+            // Changes can queue up; only the latest one counts.
+            let busy = *lock(&inner.wanted);
+            if busy == held.is_some() {
+                return;
+            }
+            *held = if busy {
+                match Hold::start(&app) {
+                    Ok(hold) => Some(hold),
+                    Err(err) => {
+                        tracing::warn!("cannot keep the device awake: {err}");
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+        });
     }
 }
 

@@ -1018,6 +1018,9 @@ fn plan_files(save_dir: &Path, peer: &DeviceId, entries: Vec<OfferEntry>) -> Res
     }
 
     let mut used = HashSet::new();
+    // Paths sent twice (older senders did this for two same-named files)
+    // need resume keys of their own, or they would share one partial file.
+    let mut sent_paths = HashSet::new();
     let mut tops: HashMap<String, (String, blake3::Hasher)> = HashMap::new();
     let mut files = Vec::new();
     let mut dirs = Vec::new();
@@ -1057,7 +1060,12 @@ fn plan_files(save_dir: &Path, peer: &DeviceId, entries: Vec<OfferEntry>) -> Res
         match entry.kind {
             EntryKind::Dir => dirs.push(parts),
             EntryKind::File => {
-                let file = PartialFile::open(&partial_dir, save_dir, peer, &entry)?;
+                let key_path = if sent_paths.insert(entry.rel_path.clone()) {
+                    entry.rel_path.clone()
+                } else {
+                    format!("{}\0{}", entry.rel_path, entry.file_id)
+                };
+                let file = PartialFile::open(&partial_dir, save_dir, peer, &entry, &key_path)?;
                 resumed_bytes += file.stored_bytes();
                 files.push((file, parts));
             }
@@ -1260,10 +1268,16 @@ struct PartialState {
 impl PartialFile {
     /// Sets up a file, resuming from an earlier partial download if its
     /// journal matches and its chunks still verify.
-    fn open(partial_dir: &Path, base: &Path, peer: &DeviceId, entry: &OfferEntry) -> Result<Self> {
+    fn open(
+        partial_dir: &Path,
+        base: &Path,
+        peer: &DeviceId,
+        entry: &OfferEntry,
+        key_path: &str,
+    ) -> Result<Self> {
         let key = resume_key(
             peer,
-            &entry.rel_path,
+            key_path,
             entry.size,
             entry.modified_unix_ms,
             entry.chunk_size,
@@ -1531,5 +1545,25 @@ mod tests {
             ]
         );
         assert_eq!(plan.tops.len(), 1, "a/ and A/ are one folder");
+    }
+
+    #[test]
+    fn a_path_sent_twice_gets_its_own_name_and_partial_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let peer = crate::Identity::generate()
+            .unwrap()
+            .fingerprint()
+            .device_id();
+        let mut one = entry(1, "notes.txt", EntryKind::File);
+        let mut two = entry(2, "notes.txt", EntryKind::File);
+        one.size = 5;
+        two.size = 5;
+        let plan = plan_files(dir.path(), &peer, vec![one, two]).unwrap();
+        let names: Vec<String> = plan.files.iter().map(|(_, p)| p.join("/")).collect();
+        assert_eq!(names, ["notes.txt", "notes (1).txt"]);
+        assert_ne!(
+            plan.files[0].0.data_path, plan.files[1].0.data_path,
+            "each file has its own partial download"
+        );
     }
 }

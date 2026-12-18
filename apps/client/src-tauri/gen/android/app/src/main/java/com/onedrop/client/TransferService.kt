@@ -46,7 +46,14 @@ class TransferService : Service() {
       .setSilent(true)
       .build()
     val type = if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC else 0
-    ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, type)
+    try {
+      ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, type)
+    } catch (e: Exception) {
+      // Android 12 and later refuse from the background, and Android 15
+      // and later once the day's time for data transfers is used up.
+      stopSelf()
+      return START_NOT_STICKY
+    }
 
     if (wake == null) {
       wake = (getSystemService(Context.POWER_SERVICE) as PowerManager)
@@ -54,9 +61,16 @@ class TransferService : Service() {
         .apply { setReferenceCounted(false); acquire(WAKE_LIMIT_MS) }
     }
     if (wifi == null) {
+      // High-performance locks do nothing from Android 14; low latency is
+      // its successor (it works while One Drop is on screen).
       @Suppress("DEPRECATION")
+      val mode = if (Build.VERSION.SDK_INT >= 34) {
+        WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+      } else {
+        WifiManager.WIFI_MODE_FULL_HIGH_PERF
+      }
       wifi = (applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager)
-        .createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "onedrop:transfer")
+        .createWifiLock(mode, "onedrop:transfer")
         .apply { setReferenceCounted(false); acquire() }
     }
     return START_NOT_STICKY

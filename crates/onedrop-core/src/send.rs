@@ -818,11 +818,43 @@ fn build_open_manifest(files: &[OpenFile], chunk_size: u32) -> Result<Manifest> 
             "{} cannot be read directly. Save it on this device first, then send it.",
             open.name
         );
-        let name = builder.top_name(&open.name);
+        let name = builder.top_name(&one_component(&open.name));
         let source = Source::Open(open.file.clone(), name.clone());
         builder.add_file(source, name, &meta)?;
     }
     builder.finish(chunk_size)
+}
+
+/// A display name from another app as one safe file name: some apps put
+/// whole paths or control characters in it.
+fn one_component(name: &str) -> String {
+    let last = name
+        .rsplit(['/', '\\'])
+        .find(|part| !part.trim().is_empty())
+        .unwrap_or_default();
+    let flat: String = last
+        .chars()
+        .map(|c| if c.is_control() { '_' } else { c })
+        .collect();
+    let mut flat = flat.trim().to_owned();
+    // Too long for most file systems: keep the start and the extension.
+    const MAX: usize = 200;
+    if flat.len() > MAX {
+        let ext = Path::new(&flat)
+            .extension()
+            .map(|e| e.to_string_lossy().into_owned())
+            .filter(|e| e.len() <= 16)
+            .unwrap_or_default();
+        let mut cut = MAX - ext.len() - 1;
+        while !flat.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        flat.truncate(cut);
+        if !ext.is_empty() {
+            flat = format!("{flat}.{ext}");
+        }
+    }
+    onedrop_proto::path::sanitize_component(&flat).unwrap_or_else(|_| "file".to_owned())
 }
 
 impl ManifestBuilder {
@@ -960,5 +992,23 @@ impl ManifestBuilder {
             // Symlinks and special files are skipped.
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::one_component;
+
+    #[test]
+    fn names_from_other_apps_become_one_file_name() {
+        assert_eq!(one_component("Holiday photo.jpg"), "Holiday photo.jpg");
+        assert_eq!(one_component("/storage/emulated/0/DCIM/a.jpg"), "a.jpg");
+        assert_eq!(one_component("folder\\b.txt"), "b.txt");
+        assert_eq!(one_component("bad\nname.txt"), "bad_name.txt");
+        assert_eq!(one_component("..."), "file");
+        assert_eq!(one_component("/"), "file");
+        assert_eq!(one_component(""), "file");
+        let long = one_component(&format!("{}.mp4", "é".repeat(300)));
+        assert!(long.len() <= 200 && long.ends_with(".mp4"), "{long}");
     }
 }

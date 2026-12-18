@@ -244,7 +244,7 @@ Never trust `rel_path`. Every component goes through these rules:
 - Normalize to Unicode NFC and drop invisible formatting characters, such as the bidi override that shows `Invoice‮fdp.exe` as `Invoiceexe.pdf`.
 - Prefix Windows reserved names (`CON`, `PRN`, `AUX`, `NUL`, `CONIN$`, `CONOUT$`, `COM1–9`, `LPT1–9`, also `COM¹²³`/`LPT¹²³` and with an extension) with `_`.
 - At most 255 bytes per component and 64 components per path.
-- No two entries of one offer may have the same path. Paths that differ only in case (`a.txt`, `A.txt`) are allowed; on a folder that ignores case the second one is saved with a number, like any other name that is taken. Receivers reject an offer that repeats a path. Senders that pick top-level items with the same name (two `notes.txt` from different folders) send the later ones as `notes (1).txt`, and so on.
+- Senders give every entry its own path: top-level items with the same name (two `notes.txt` from different folders) go as `notes (1).txt`, and so on. Receivers still accept an offer that repeats a path (version 0.1.0 senders did) or has paths that differ only in case (`a.txt`, `A.txt`): a later entry whose name is taken is saved with a number, and an entry on a repeated path gets a resume key of its own.
 - The final path must stay inside the save folder.
 
 Code: `onedrop_proto::path::sanitize_rel_path`.

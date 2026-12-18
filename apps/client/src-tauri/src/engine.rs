@@ -499,7 +499,21 @@ impl Engine {
                 self.save_history();
             }
             if n.is_multiple_of(8) {
-                let busy = self.st().items.iter().any(|i| i.status == Status::Active);
+                let busy = {
+                    let mut st = self.st();
+                    // Close files picked for sends that can no longer go on.
+                    let State { items, opened, .. } = &mut *st;
+                    opened.retain(|id, _| {
+                        items.iter().any(|i| {
+                            i.id == *id
+                                && !matches!(
+                                    i.status,
+                                    Status::Done | Status::Cancelled | Status::Declined
+                                )
+                        })
+                    });
+                    items.iter().any(|i| i.status == Status::Active)
+                };
                 self.busy.set(&self.app, busy);
             }
             if self.dirty.swap(false, Ordering::Relaxed) {
@@ -1013,6 +1027,12 @@ impl Engine {
         if let Some(window) = self.app.get_webview_window("main")
             && !window.is_focused().unwrap_or(false)
         {
+            // Hidden in the tray, the window could not show the question at
+            // all, and a tray icon is easy to miss (or absent).
+            if !window.is_visible().unwrap_or(true) {
+                let _ = window.unminimize();
+                let _ = window.show();
+            }
             let _ = window.request_user_attention(Some(tauri::UserAttentionType::Informational));
         }
     }
@@ -1582,14 +1602,20 @@ impl Engine {
     /// not one that replaced it a moment ago.
     pub fn send_shared(self: &Arc<Self>, peer_id: &str, id: u32) -> Result<String> {
         let what = self.update(|st| match &st.shared {
-            Some((now, _)) if *now == id => Ok(st.shared.take().map(|(_, what)| what)),
+            Some((now, what)) if *now == id => Ok(what.clone()),
             Some(_) => Err(anyhow!(
                 "Something else was just shared. Check it, then pick a device again."
             )),
-            None => Ok(None),
+            None => Err(anyhow!("Nothing is waiting to be sent")),
         })?;
-        let what = what.ok_or_else(|| anyhow!("Nothing is waiting to be sent"))?;
-        self.send_to(peer_id, what)
+        // Kept until the send starts, so a failure leaves it to try again.
+        let sent = self.send_to(peer_id, what)?;
+        self.update(|st| {
+            if st.shared.as_ref().is_some_and(|(now, _)| *now == id) {
+                st.shared = None;
+            }
+        });
+        Ok(sent)
     }
 
     pub fn drop_shared(&self) {
