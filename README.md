@@ -144,7 +144,7 @@ sequenceDiagram
 ### Architecture
 
 ```mermaid
-flowchart LR
+flowchart TB
     UI["React UI<br/>desktop, phone, browser preview"] -- Tauri IPC --> APP["Tauri app<br/>engine, settings, history"]
     APP --> CORE["onedrop-core<br/>identity, mDNS, QUIC,<br/>send and receive, resume"]
     CLI["onedrop CLI"] --> CORE
