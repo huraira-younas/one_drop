@@ -41,12 +41,14 @@ tauri-plugin-notification = "2"
 tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
 tauri-plugin-updater = "2"
 
-# Keeping Windows awake during transfers.
+# Linux: checking that the tray icon library is there before using it.
 [target.'cfg(target_os = "linux")'.dependencies]
 libloading = "0.7"
 
+# Windows: keeping awake during transfers, and the Explorer menu entry.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_System_Power"] }
+winreg = "0.56"
 
 # iPhone: asking for time to finish a transfer after leaving the screen.
 [target.'cfg(target_os = "ios")'.dependencies]

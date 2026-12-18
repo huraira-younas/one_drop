@@ -56,7 +56,7 @@ enum Command {
         /// Accept everything without asking.
         #[arg(long, short)]
         yes: bool,
-        /// Do not announce this device over mDNS.
+        /// Do not announce this device (mDNS and the LAN beacon).
         #[arg(long)]
         no_mdns: bool,
     },

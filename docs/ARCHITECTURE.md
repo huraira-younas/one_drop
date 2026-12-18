@@ -254,7 +254,7 @@ one_drop/
   - [x] Benchmark on one Mac (loopback, release build): 1 GB at about 150 MB/s, memory about 150 MB (4 streams). On macOS the limit is one system call per UDP packet.
   - [x] `onedrop-core` builds for Android (`aarch64-linux-android`) and iOS (`aarch64-apple-ios`).
   - [ ] Two separate machines (Mac ↔ Windows) on real Wi‑Fi, a 10 GB file, Wi‑Fi turned off and on mid-transfer.
-  - [ ] Packet-loss test with `tc netem` on Linux.
+  - [x] Packet-loss test with `tc netem` on Linux (`scripts/chaos.sh`, run by CI on every push).
   - [x] LAN beacon (broadcast and /24 unicast sweep) beside mDNS.
   - [ ] Request the iOS multicast entitlement from Apple.
 - **Phase 1: app MVP (5 platforms)**
@@ -278,7 +278,8 @@ one_drop/
   - TCP fallback, chaos tests, crash reporting, i18n.
 - **Phase 4: OS integration**
   - [x] Several receivers: one pick, the same send started to each picked device (apps through Rust, browsers through the browser engine, which reads the app's picked files through `web_sources` / `web_read`).
-  - Share sheet/extension, Windows context menu, clipboard sync.
+  - [x] Windows Explorer menu ("Send with One Drop", per user, removed by the NSIS uninstaller), Open With and the Dock on a Mac (`CFBundleDocumentTypes`, rank Alternate), and paths on the command line. Explorer starts One Drop once per item; the running copy gathers paths that arrive within 1.5 s into one share.
+  - iOS share extension, clipboard sync.
 
 ---
 

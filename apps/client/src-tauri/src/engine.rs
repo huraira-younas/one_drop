@@ -48,6 +48,12 @@ const MAX_PEERS: usize = 64;
 /// Received or sent texts whose full text stays in the history.
 const TEXTS_KEPT: usize = 100;
 const MAX_PEER_ADDRS: usize = 6;
+/// Paths opened with One Drop within this long of each other join one share.
+#[cfg(desktop)]
+const JOIN_SHARES: Duration = Duration::from_millis(1500);
+/// Most paths in one share opened with One Drop.
+#[cfg(desktop)]
+const MAX_OPENED_PATHS: usize = 10_000;
 /// Items kept in memory and history; older finished ones are dropped.
 const MAX_ITEMS: usize = 500;
 /// Devices remembered as checked by code.
@@ -106,6 +112,10 @@ struct State {
     /// device, with a number that changes when another share replaces it.
     shared: Option<(u32, Outgoing)>,
     shares: u32,
+    /// When paths were last opened with One Drop, so paths that come one
+    /// launch at a time (Explorer starts One Drop once per item) join one
+    /// share.
+    shared_at: Option<Instant>,
     opened_link: Option<OpenedLink>,
 }
 
@@ -1605,6 +1615,42 @@ impl Engine {
         self.update(|st| {
             st.shares = st.shares.wrapping_add(1);
             st.shared = Some((st.shares, what));
+            st.shared_at = None;
+        });
+        self.ask_attention();
+    }
+
+    /// Files and folders opened with One Drop on a computer: Open With or
+    /// the Dock on a Mac, the Explorer menu on Windows, or the command line.
+    /// Paths that arrive within a moment of the last ones join their share.
+    #[cfg(desktop)]
+    pub fn share_paths(&self, paths: Vec<PathBuf>) {
+        if paths.is_empty() {
+            return;
+        }
+        self.update(|st| {
+            let now = Instant::now();
+            let joins = st
+                .shared_at
+                .is_some_and(|at| now.duration_since(at) < JOIN_SHARES);
+            st.shares = st.shares.wrapping_add(1);
+            match &mut st.shared {
+                Some((id, Outgoing::Paths(old))) if joins => {
+                    for path in paths {
+                        if !old.contains(&path) && old.len() < MAX_OPENED_PATHS {
+                            old.push(path);
+                        }
+                    }
+                    *id = st.shares;
+                }
+                _ => {
+                    let mut paths = paths;
+                    paths.dedup();
+                    paths.truncate(MAX_OPENED_PATHS);
+                    st.shared = Some((st.shares, Outgoing::Paths(paths)));
+                }
+            }
+            st.shared_at = Some(now);
         });
         self.ask_attention();
     }

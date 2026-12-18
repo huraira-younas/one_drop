@@ -40,7 +40,7 @@ Text, links, files and whole folders go straight from one device to another over
 - **Clear progress.** Live speed and time left, pause, resume and cancel, plus a history of everything you sent and received.
 - **Keeps going in the background.** Closing the window leaves One Drop in the menu bar or system tray, so it can still receive, and it tells you with a notification when something arrives. Computers stay awake while files move, Android keeps a transfer going when you switch apps, and an iPhone gets about 30 more seconds to finish.
 - **Or just open a web page.** On a device without the app, open the [One Drop website](https://huraira-younas.github.io/one_drop/). Browsers on the same Wi‑Fi find each other and the app on their own, or connect with a short code from anywhere. Files go directly between the devices.
-- **Share from other apps.** On Android, pick One Drop in any app's Share menu, then pick the device.
+- **Share from other apps.** On Android, pick One Drop in any app's Share menu, then pick the device. On a Mac, use **Open With → One Drop** in Finder or drop files on the Dock icon. On Windows, right-click files or folders and choose **Send with One Drop**. Starting the app with files or folders as arguments does the same on any computer.
 - **Light and dark.** Follows your system theme, with layouts made for desktop and phone.
 - **Updates itself.** On desktop the app tells you when a new version is out and installs it with one click. The update must be signed with the project's key, so no one else can push one.
 
@@ -257,6 +257,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 npm run check    # TypeScript
 ```
 
+A bad network: `scripts/chaos.sh` sends between two CLI copies over a loopback with 5% packet loss, delay and reordering (Linux `tc netem`, needs sudo), breaks a transfer and resumes it, and sends a folder of many small files, checking every byte. `NETEM=0 scripts/chaos.sh` runs the same checks on any system without the bad network. The CI workflow (`.github/workflows/ci.yml`) runs lint and tests on Linux and Windows and this script on every push.
+
 ## Releasing
 
 Push a version tag, and GitHub Actions does the rest:
@@ -347,6 +349,7 @@ onedrop send --text "Meeting at 5, Room 3" --to "blue fox"
 - **Android** asks to show notifications the first time files move; the notification is what lets a transfer go on while you use other apps. Scanning a QR code asks for the camera.
 - **Quitting on a computer:** closing the window keeps One Drop running so it can receive. Quit from the menu bar or tray icon (or with ⌘Q on a Mac). Opening One Drop again brings the running window back, and a request from a new device brings it back by itself. On Linux the tray icon needs `libayatana-appindicator3` (GNOME also needs the AppIndicator extension); without the library, closing the window quits.
 - **Firewalls** may ask to allow One Drop, or UDP ports `47820` (transfers) and `47821` (finding devices).
+- **Windows Explorer menu:** One Drop adds **Send with One Drop** for the current user each time it starts. The `setup.exe` uninstaller removes it; after uninstalling the `.msi`, remove `HKEY_CURRENT_USER\Software\Classes\*\shell\OneDrop` and `...\Directory\shell\OneDrop` with Registry Editor if the entry stays.
 - **A device does not appear?** Both devices must be on the same network, and some guest or public Wi‑Fi networks block devices from seeing each other. One Drop also looks by broadcast and by asking every address of the local /24, so it can take up to 10 seconds on networks that block mDNS. If it still does not show, try **Connect by address** or a phone hotspot.
 - **Android emulator:** the emulator sits behind its own NAT. To send to it from the Mac, forward a port and turn off the emulator's Wi‑Fi so replies take the forwarded path:
 
@@ -372,12 +375,13 @@ apps/client/            React + TypeScript interface, shared by desktop, phone a
     gen/apple/          iOS project (Xcode)
 crates/
   onedrop-proto/        wire protocol: messages, framing, chunk and resume logic (no I/O, WebAssembly-ready)
-  onedrop-core/         engine: identity, QUIC with pinned TLS, mDNS, send and receive, resume
+  onedrop-core/         engine: identity, QUIC with pinned TLS, mDNS and the LAN beacon, send and receive, resume
   onedrop-cli/          the onedrop command: id, list, receive, send
 assets/brand/           app and tray icons (SVG)
 docs/                   architecture, protocol and README images
 scripts/app.mjs         the npm run dev / npm run build commands
-.github/workflows/      the release pipeline (release.yml) and the website (pages.yml)
+scripts/chaos.sh        transfers over a lossy network (packet loss, delay, resume)
+.github/workflows/      checks on every push (ci.yml), the release pipeline (release.yml) and the website (pages.yml)
 dist/                   finished builds (not in git)
 ```
 
@@ -386,7 +390,7 @@ dist/                   finished builds (not in git)
 - [x] **Phase 0: core engine and CLI.** Discovery, encrypted QUIC transfers, chunk hashing and resume.
 - [ ] **Phase 1: apps.** Done: macOS, Android and iOS apps with sending, receiving, progress and history; sending files picked on Android; QR connect on phones; menu bar and tray icon, notifications and keep-awake on computers; Android background transfers and sharing from other apps; iPhone discovery through Bonjour and a short background task; `onedrop://` links from the camera app. Next: testing on real iPhones, Windows and Linux.
 - [x] **Phase 2: website.** Browser to browser and browser to app over WebRTC, found through public Nostr relays, hosted on GitHub Pages.
-- [ ] **Phase 3: hardening.** Done: Android signing and signed desktop auto-update. Next: Apple and Windows signing, store releases, TCP fallback, network chaos tests.
-- [ ] **Phase 4: system integration.** Done: several receivers at once. Next: share sheet, Windows context menu, clipboard sync.
+- [ ] **Phase 3: hardening.** Done: Android signing, signed desktop auto-update, a LAN beacon beside mDNS, and network chaos tests in CI. Next: Apple and Windows signing, store releases, TCP fallback.
+- [ ] **Phase 4: system integration.** Done: several receivers at once, the Windows Explorer menu, Open With and the Dock on a Mac. Next: an iPhone share extension, clipboard sync.
 
 The full plan is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#10-roadmap).
