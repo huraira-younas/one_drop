@@ -4,7 +4,7 @@
 // header's logo (like a Flutter Hero) while the page comes in behind it.
 
 /** The splash's entrance (index.html) is over by then. */
-const MIN_MS = 820;
+const MIN_MS = 860;
 /** The flight into the header. */
 const FLY_MS = 620;
 /** A spring that settles with a slight overshoot. */
@@ -28,14 +28,19 @@ export function hideSplash() {
     done(el);
     return;
   }
-  window.setTimeout(() => leave(el), Math.max(0, MIN_MS - performance.now()));
+  // Two frames later, so the app has drawn itself before the flight starts
+  // and the flight's first frames are not lost to that work.
+  window.setTimeout(
+    () => requestAnimationFrame(() => requestAnimationFrame(() => leave(el))),
+    Math.max(0, MIN_MS - performance.now()),
+  );
 }
 
 function leave(el: HTMLElement) {
   // The app's entrance plays as the splash goes.
   document.documentElement.classList.remove('booting');
   el.classList.add('out');
-  const mark = el.querySelector<SVGElement>('.sp-logo');
+  const mark = el.querySelector<HTMLElement>('.sp-logo');
   const target = [...document.querySelectorAll<SVGElement>('.brand .logo')].find(
     (t) => t.getBoundingClientRect().width > 0,
   );
@@ -56,13 +61,12 @@ function leave(el: HTMLElement) {
   } catch {
     easing = 'cubic-bezier(0.25, 1.15, 0.5, 1)';
   }
-  const flight = mark.animate(
-    [
-      { transform: 'none', boxShadow: '0 14px 36px #2563eb47' },
-      { transform: `translate(${dx}px, ${dy}px) scale(${scale})`, boxShadow: '0 0 0 #2563eb00' },
-    ],
-    { duration: FLY_MS, easing, fill: 'forwards' },
-  );
+  // Only transform moves, so the flight runs off the main thread.
+  const flight = mark.animate([{ transform: 'none' }, { transform: `translate(${dx}px, ${dy}px) scale(${scale})` }], {
+    duration: FLY_MS,
+    easing,
+    fill: 'forwards',
+  });
   const land = () => {
     target.style.opacity = '';
     el.remove();

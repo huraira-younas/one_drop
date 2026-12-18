@@ -77,10 +77,69 @@ mod desktop {
         show(&window);
     }
 
+    /// Makes the panel ahead of time, hidden, so the first click shows a
+    /// page that has already loaded and drawn.
+    pub fn prepare(app: &AppHandle) {
+        if app.try_state::<crate::tray::Installed>().is_none()
+            || app.get_webview_window(LABEL).is_some()
+        {
+            return;
+        }
+        if let Err(err) = build(app) {
+            tracing::warn!("preparing Quick Drop: {err}");
+        }
+    }
+
     pub fn show(window: &WebviewWindow) {
+        #[cfg(target_os = "macos")]
+        let fading = fade::begin(window);
         let _ = window.show();
         let _ = window.set_focus();
+        #[cfg(target_os = "macos")]
+        if fading {
+            fade::end(window);
+        }
+        // The page keeps what it showed last; the main window's page sends
+        // it the latest at once.
         let _ = window.emit_to(LABEL, "panel-shown", ());
+        let _ = window.emit_to("main", "panel-open", ());
+    }
+
+    /// On macOS the panel fades in, as system panels do, so its glass and
+    /// shadow do not pop onto the screen.
+    #[cfg(target_os = "macos")]
+    mod fade {
+        use objc2::MainThreadMarker;
+        use objc2_app_kit::{NSAnimatablePropertyContainer, NSAnimationContext, NSWindow};
+        use tauri::WebviewWindow;
+
+        fn with(window: &WebviewWindow, f: impl FnOnce(&NSWindow)) -> bool {
+            if MainThreadMarker::new().is_none() {
+                return false;
+            }
+            let Ok(ptr) = window.ns_window() else {
+                return false;
+            };
+            // SAFETY: the pointer is the panel's own NSWindow, alive while
+            // `window` is, and this is the main thread.
+            f(unsafe { &*ptr.cast::<NSWindow>() });
+            true
+        }
+
+        /// Clear before it is shown.
+        pub fn begin(window: &WebviewWindow) -> bool {
+            with(window, |w| w.setAlphaValue(0.0))
+        }
+
+        /// Then fully there, quickly.
+        pub fn end(window: &WebviewWindow) {
+            with(window, |w| {
+                NSAnimationContext::beginGrouping();
+                NSAnimationContext::currentContext().setDuration(0.14);
+                w.animator().setAlphaValue(1.0);
+                NSAnimationContext::endGrouping();
+            });
+        }
     }
 
     /// While a system dialog (the file picker) is open the panel stops
@@ -120,7 +179,7 @@ mod desktop {
             .visible_on_all_workspaces(true)
             .shadow(true)
             .visible(false)
-            .focused(true);
+            .focused(false);
         // The system's own frosted material behind the page: Liquid Glass on
         // macOS 26 and later, the popover material before; acrylic on
         // Windows. Linux draws the page's own background.

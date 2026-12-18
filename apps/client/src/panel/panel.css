@@ -10,7 +10,6 @@
 
 .qd {
   --r: 16px;
-  --from-y: -8px;
   --hover: color-mix(in srgb, var(--text) 6%, transparent);
   --fill: color-mix(in srgb, var(--text) 9%, transparent);
   position: relative;
@@ -21,16 +20,11 @@
   border-radius: var(--r);
   background: var(--bg);
   color: var(--text);
-  transform-origin: 50% 0;
-  animation: qd-in 0.55s var(--spring) both;
 }
 
-/* The taskbar is at the bottom: the panel grows up from it, with the
-   smaller corners of Windows 11. */
+/* The smaller corners of Windows 11. */
 [data-os='win'] .qd {
   --r: 8px;
-  --from-y: 8px;
-  transform-origin: 50% 100%;
 }
 
 .material .qd {
@@ -40,13 +34,6 @@
 
 [data-theme='dark'].material .qd {
   background: color-mix(in srgb, var(--bg) 48%, transparent);
-}
-
-@keyframes qd-in {
-  from {
-    opacity: 0;
-    transform: translateY(var(--from-y)) scale(0.97);
-  }
 }
 
 /* ---- header ---- */

@@ -85,15 +85,13 @@ function tauriBridge(): Bridge {
         const at = Date.now();
         window.setTimeout(() => heard < at && cb(s), 500);
       });
-      hello();
-      const t = window.setTimeout(() => {
-        if (!quiet()) return;
-        void import('@tauri-apps/api/core').then(({ invoke }) =>
-          invoke<Snapshot>('get_state').then((s) => quiet() && cb(s)),
-        );
-      }, 1200);
+      // The app makes the panel hidden, ahead of time: it draws the app's
+      // own state at once, so it is ready before it is first shown.
+      void import('@tauri-apps/api/core').then(({ invoke }) =>
+        invoke<Snapshot>('get_state').then((s) => quiet() && cb(s)),
+      );
+      if (document.visibilityState !== 'hidden') hello();
       return () => {
-        window.clearTimeout(t);
         stopPanel();
         stopRust();
       };
@@ -129,10 +127,8 @@ function tauriBridge(): Bridge {
     onShown(cb) {
       // Also when the main window's page (re)loads, so it starts sending.
       const stopReady = listenTo('panel-main-ready', () => document.visibilityState !== 'hidden' && hello());
-      const stopShown = listenTo('panel-shown', () => {
-        hello();
-        cb();
-      });
+      // The app also tells the main window's page, which sends the latest.
+      const stopShown = listenTo('panel-shown', cb);
       return () => {
         stopReady();
         stopShown();

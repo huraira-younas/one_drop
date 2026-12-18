@@ -204,6 +204,16 @@ pub fn run() {
             app.manage(engine);
             #[cfg(desktop)]
             tray::install(app.handle());
+            // Quick Drop is made once the app has started, not on the first
+            // click, so it opens at once.
+            #[cfg(desktop)]
+            {
+                let app = app.handle().clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(1500));
+                    panel::prepare(&app);
+                });
+            }
             links(app);
             #[cfg(desktop)]
             {

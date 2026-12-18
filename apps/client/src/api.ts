@@ -200,7 +200,13 @@ if (inTauri && !location.pathname.endsWith('panel.html')) {
       const s = current();
       if (s) void emitTo('panel', 'panel-state', s);
     });
-    // Nothing is sent while the panel is closed.
+    // The app says when the panel opens and closes; nothing is sent while
+    // it is closed.
+    void listen('panel-open', () => {
+      panelSeen = true;
+      const s = current();
+      if (s) void emitTo('panel', 'panel-state', s);
+    });
     void listen('panel-hidden', () => {
       panelSeen = false;
     });

@@ -45,6 +45,11 @@ tauri-plugin-updater = "2"
 [target.'cfg(target_os = "linux")'.dependencies]
 libloading = "0.7"
 
+# macOS: fading Quick Drop in like a system panel.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "NSAnimation", "NSAnimationContext", "NSResponder", "NSWindow"] }
+
 # Windows: keeping awake during transfers, and the Explorer menu entry.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_System_Power"] }

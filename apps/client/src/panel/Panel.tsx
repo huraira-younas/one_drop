@@ -33,16 +33,15 @@ export function Panel() {
   const [writing, setWriting] = useState<string | null>(null);
   const [text, setText] = useState('');
   const [note, setNote] = useState<{ msg: string; bad: boolean; key: number } | null>(null);
-  const [shown, setShown] = useState(0);
   const dropped = useRef(0);
   const awayTimer = useRef<number | undefined>(undefined);
 
   useEffect(() => bridge.subscribe(setSnap), []);
-  // Each time it opens, it starts fresh.
+  // Each time it opens, it starts fresh. It is not drawn again: it shows
+  // at once what it showed last, and the latest arrives in a moment.
   useEffect(
     () =>
       bridge.onShown(() => {
-        setShown((n) => n + 1);
         setBusy(null);
         setOver(null);
         setDragging(false);
@@ -160,7 +159,7 @@ export function Panel() {
 
   if (!snap) {
     return (
-      <div className="qd" key={shown}>
+      <div className="qd">
         <header className="qd-head">
           <Logo size={26} />
           <span className="qd-title">Quick Drop</span>
@@ -197,7 +196,7 @@ export function Panel() {
   };
 
   return (
-    <div className={'qd' + (dragging ? ' dragging' : '')} key={shown}>
+    <div className={'qd' + (dragging ? ' dragging' : '')}>
       <header className="qd-head">
         <Logo size={26} />
         <span className="qd-title">Quick Drop</span>

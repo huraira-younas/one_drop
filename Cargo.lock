@@ -3207,6 +3207,7 @@ dependencies = [
  "if-addrs 0.16.0",
  "libloading",
  "objc2",
+ "objc2-app-kit",
  "objc2-foundation",
  "objc2-ui-kit",
  "onedrop-core",
