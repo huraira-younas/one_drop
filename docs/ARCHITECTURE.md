@@ -2,69 +2,70 @@
 
 ## Overview
 
-Maqsad: **same Wi‑Fi / LAN** pe devices ke darmiyan text, files aur folders share karna. File kisi bhi type ki ho sakti hai aur size MBs se GBs tak.
+Goal: share text, files and folders between devices on the **same Wi‑Fi or LAN**. Files can be of any type and any size, from megabytes to many gigabytes.
 
-**Tay shuda faisle:**
-- Stack: **Tauri 2 + Rust core + React/TypeScript**
-- Platforms **pehle din se**: macOS, Windows, Linux, **Android, iOS**
-- Web: **Hosted website** (WebRTC + signaling server). Offline QR share link nahi banega.
+**Decisions:**
+- Stack: **Tauri 2 + a Rust core + React/TypeScript**
+- Platforms **from day one**: macOS, Windows, Linux, **Android, iOS**
+- Web: a **hosted website** (WebRTC + a signaling server). There is no offline QR share link.
 
-Zaroori shartein:
-- **Easy to connect**: app kholo aur doosra device khud nazar aa jaye. Na account chahiye, na setup.
-- **Fast**: LAN ki poori speed use ho. Gigabit Ethernet pe ≈ 110 MB/s, Wi‑Fi 5/6 pe 30–100+ MB/s.
-- **Reliable**: koi chunk corrupt ya miss na ho. Connection toote to transfer wahin se **resume** ho.
-- **Ek codebase**: ek UI aur ek core engine, har platform pe.
+Requirements:
+- **Easy to connect:** open the app and the other device shows up. No account, no setup.
+- **Fast:** use the full speed of the LAN. About 110 MB/s on gigabit Ethernet, 30–100+ MB/s on Wi‑Fi 5/6.
+- **Reliable:** no chunk is lost or corrupted. If the connection drops, the transfer **resumes** where it stopped.
+- **One codebase:** one UI and one core engine on every platform.
 
-Note: "packet drop" ko TCP/QUIC khud retransmission se handle kar lete hain. Hamari asal zimmedari **application level reliability** hai: chunking, hash verify, resume aur backpressure.
+Note: QUIC (like TCP) already retransmits lost packets. Our job is **application-level reliability**: chunking, hash checks, resume and backpressure.
 
 ---
 
 ## 1. Features
 
-**v1 (sab platforms)**
-- Nearby devices ki auto list, naam aur icon ke saath (e.g. "Blue Fox · MacBook").
-- Kya bhej sakte hain: multiple files, poora folder (structure ke saath), text/clipboard, links.
-- File kisi bhi size ki ho, memory flat rahe. Streaming se kaam hoga, poori file kabhi RAM mein load nahi hogi.
-- Receiver pe **Accept / Decline** prompt. "Trusted devices" se auto-accept.
-- Progress, speed aur ETA. Pause / resume / cancel. Transfer queue.
-- Connection toote to auto reconnect aur **resume** wahin se.
-- Har chunk aur poori file ka hash verify (BLAKE3).
-- History (kya bheja, kya mila). Save location choose karna.
-- Desktop: tray / menu‑bar app, background mein chale, notifications.
-- Mobile: transfer ke dauran notification ke saath progress (Android foreground service).
-- QR code / 6‑digit code se manual connect, jab auto discovery fail ho.
+**v1 (all platforms)**
+- An automatic list of nearby devices with a name and icon (for example "Blue Fox · MacBook").
+- What you can send: several files, a whole folder (with its structure), text, links.
+- Files of any size with flat memory use. Everything is streamed; a file is never loaded into RAM whole.
+- An **Accept / Decline** prompt on the receiver. Auto-accept from trusted devices.
+- Progress, speed and time left. Pause, resume and cancel. A transfer queue.
+- Automatic reconnect and **resume** after a dropped connection.
+- A hash check (BLAKE3) for every chunk and every whole file.
+- History of what was sent and received. A choice of save folder.
+- Desktop: a tray / menu bar app that runs in the background, with notifications.
+- Mobile: progress in a notification during transfers (Android foreground service).
+- Manual connect by QR code or address when discovery fails.
 
 **Web (hosted website)**
-- Browser ↔ browser, kuch install nahi karna. WebRTC P2P se jata hai, data server se nahi guzarta.
-- Browser ↔ One Drop app (desktop ya mobile).
+- Browser ↔ browser with nothing to install. Data goes peer to peer over WebRTC, never through the server.
+- Browser ↔ One Drop app (desktop or mobile).
 
-**Baad mein**
+**Later**
 - OS share sheet ("Share to One Drop": iOS share extension, Android share intent).
-- Windows right‑click "Send with One Drop".
-- Clipboard sync, ek saath multiple receivers, Urdu/English i18n.
+- Windows right-click "Send with One Drop".
+- Clipboard sync, several receivers at once, Urdu/English UI.
 
 ---
 
-## 2. High-level Architecture
+## 2. High-level architecture
 
 ```
-┌──────────────────────── UI (React + TypeScript, ek hi codebase) ────────────────────────┐
+┌──────────────────────── UI (React + TypeScript, one codebase) ──────────────────────────┐
 │  Desktop: mac/win/linux (Tauri)  │  Mobile: Android/iOS (Tauri)  │  Website (browser)    │
 └────────────────┬───────────────────────────────────────────────────────┬────────────────┘
-                 │  Transport interface (TS): neeche kya hai, UI ko farq nahi padta
+                 │  Transport interface (TS): the UI does not care what is underneath
        ┌─────────▼──────────┐                                  ┌──────────▼──────────┐
        │ NativeAdapter       │                                  │ WebRtcAdapter       │
        │ (Tauri IPC → Rust)  │                                  │ (browser WebRTC)    │
        └─────────┬──────────┘                                  └──────────┬──────────┘
 ┌────────────────▼────────────────────┐                                   │ proto + BLAKE3
-│ onedrop-core (Rust library)          │                                   │ WASM se reuse
+│ onedrop-core (Rust library)          │                                   │ reused via WASM
 │  • Discovery (mDNS, UDP multicast)   │                                   │
-│  • Transport (QUIC + WebRTC bridge)  │◄──────── Signaling Server ───────►│
-│  • Transfer engine (chunk/resume)    │       (WebSocket: sirf "kaun kahan
-│  • Identity & crypto                 │        hai" + SDP/ICE, file data nahi)
-│  • Storage (SQLite + resume journal) │
+│  • Transport (QUIC + WebRTC bridge)  │◄──────── Signaling server ───────►│
+│  • Transfer engine (chunks, resume)  │       (WebSocket: only "who is
+│  • Identity and crypto               │        where" + SDP/ICE, no file data)
+│  • Storage (settings, history,       │
+│    resume journal)                   │
 └────────────────┬────────────────────┘
-                 │ mobile pe zaroori native kaam
+                 │ native work that mobile needs
 ┌────────────────▼────────────────────┐
 │ tauri-plugin-onedrop (Kotlin/Swift)  │
 │  • Android NSD + MulticastLock       │
@@ -76,199 +77,204 @@ Note: "packet drop" ko TCP/QUIC khud retransmission se handle kar lete hain. Ham
 
 **Connection matrix**
 
-| Kaun ↔ kaun | Discovery | Data path | Internet chahiye? |
+| Who ↔ who | Discovery | Data path | Internet needed? |
 |---|---|---|---|
-| App ↔ App (desktop/mobile) | mDNS/Bonjour/NSD + UDP multicast (+ subnet scan) | **QUIC direct** (sab se fast) | Nahi |
-| Browser ↔ Browser | Signaling server (same public IP = same room, ya room code) | WebRTC DataChannel (LAN pe direct) | Sirf signaling ke liye |
-| Browser ↔ App | Signaling server (online ho to app bhi room join karti hai) | WebRTC DataChannel | Sirf signaling ke liye |
+| App ↔ app (desktop/mobile) | mDNS/Bonjour/NSD + UDP multicast (+ subnet scan) | **Direct QUIC** (fastest) | No |
+| Browser ↔ browser | Signaling server (same public IP = same room, or a room code) | WebRTC DataChannel (direct on the LAN) | Only for signaling |
+| Browser ↔ app | Signaling server (the app joins the room when online) | WebRTC DataChannel | Only for signaling |
 
 ---
 
 ## 3. Discovery: "easy to connect"
 
-Discovery ki layers hain. Upar wali fail ho to neeche wali try hoti hai:
-1. **mDNS / DNS-SD**: service `_onedrop._udp`. TXT record mein `device_id`, naam, device type, protocol version, port aur cert fingerprint.
-   - Desktop pe Rust `mdns-sd`.
-   - **Android** pe `NsdManager` aur `WifiManager.MulticastLock`. Lock ke baghair Android multicast packets drop kar deta hai.
-   - **iOS** pe `NWBrowser`/Bonjour (native plugin). Info.plist mein `NSBonjourServices` aur `NSLocalNetworkUsageDescription` dalna hai.
-2. **UDP multicast announce** (custom group + port), kyunke kuch routers mDNS mein gadbad karte hain. iOS pe raw multicast ke liye Apple se `com.apple.developer.networking.multicast` entitlement maangna padta hai. **Yeh request jaldi bhejni hai**, approval mein waqt lagta hai. Jab tak entitlement na mile, iOS sirf Bonjour pe chalega.
-3. **Subnet scan fallback**: /24 range pe hamara port check karna, jab multicast blocked ho.
-4. **QR code / short code**: QR mein `ip:port + fingerprint + one-time token` hota hai. Scan karo aur seedha connect ho jao, MITM se bhi bachao. Mobile camera se scan karna sab se easy rasta hai.
-5. Manual IP (aakhri option).
+Discovery has layers. If one fails, the next one is tried:
+1. **mDNS / DNS-SD:** service `_onedrop._udp`. The TXT record carries the device id, name, device kind, protocol version, port and certificate fingerprint.
+   - Desktop uses the Rust `mdns-sd` crate.
+   - **Android** needs a `WifiManager.MulticastLock`; without it Android drops multicast packets. (Done: the app holds the lock while it runs.) A native `NsdManager` bridge is the fallback if `mdns-sd` is not enough on some phones.
+   - **iOS** needs `NSBonjourServices` and `NSLocalNetworkUsageDescription` in Info.plist (done). On real iPhones, raw multicast sockets need Apple's `com.apple.developer.networking.multicast` entitlement; otherwise discovery must go through a native `NWBrowser`/Bonjour bridge. The simulator does not enforce this.
+2. **UDP multicast announce** (own group and port), because some routers break mDNS. On iOS this also needs the multicast entitlement. **Request it early**; Apple's approval takes time. Until then, iOS relies on Bonjour. *(Planned.)*
+3. **Subnet scan fallback:** probe our port across the /24 range when multicast is blocked. *(Planned.)*
+4. **QR code:** the QR holds `ip:port` and the fingerprint. Scanning it connects directly, with MITM protection. Scanning with a phone camera is the easiest path. *(The app shows the QR; phones cannot open it yet.)*
+5. **Manual address** as the last resort. *(Done.)*
 
-Online/offline: har 2–5 sec heartbeat bheji jati hai. 15 sec tak jawab na aaye to device list se hata do.
-Agar public Wi‑Fi pe "AP isolation" ho (devices aapas mein baat nahi kar sakte), to UI saaf batayegi: "Yeh network devices ko aapas mein connect nahi hone deta. Hotspot use karein."
+Online/offline: a heartbeat every 2–5 s. A device that is silent for 15 s leaves the list.
+If public Wi‑Fi uses "AP isolation" (devices cannot reach each other), the UI says so clearly: "This network does not let devices connect to each other. Try a hotspot."
 
 ---
 
-## 4. Transport & Transfer Protocol (dil ka hissa)
+## 4. Transport and transfer protocol (the core)
 
-**App ↔ App: QUIC** (Rust `quinn`, pure Rust, desktop aur mobile dono pe chalta hai)
-- TLS 1.3 built‑in hai, is liye encryption muft milti hai. Ek connection mein multiple parallel streams aur congestion control.
-- Connection migration: Wi‑Fi IP badal jaye tab bhi connection zinda rehta hai.
-- Tuning: bade flow-control windows (16–64 MB), UDP GSO/GRO on, bade socket buffers.
-- Fallback: TCP + TLS (`rustls`), agar kisi network pe UDP blocked ho (Phase 3).
+**App ↔ app: QUIC** (Rust `quinn`, pure Rust, runs on desktop and mobile)
+- TLS 1.3 is built in, so encryption comes for free. Many parallel streams and congestion control on one connection.
+- Connection migration: the connection survives a Wi‑Fi IP change.
+- Tuning: large flow-control windows (16–64 MB), UDP GSO/GRO, large socket buffers.
+- Fallback: TCP + TLS (`rustls`) where a network blocks UDP (Phase 3).
 
-**Protocol layout** (versioned, binary: `postcard`, length‑prefixed)
-- **Control stream** (bi‑directional):
+**Protocol layout** (versioned, binary: `postcard`, length-prefixed)
+- **Control stream** (bidirectional):
   - `Hello` (version, device info)
-  - `Offer` (manifest: files, relative paths, sizes, mime)
-  - `Accept` (kaun si files aur resume info) ya `Decline`
-  - `Pause` / `Resume` / `Cancel`, aur aakhir mein `Complete`
-  - Chhota text seedha control message mein jata hai.
-- **Data streams** (N parallel, adaptive 2–8): har chunk ek header `{transfer_id, file_id, offset, len, blake3}` aur bytes ka hota hai.
+  - `Offer` (manifest: files, relative paths, sizes, MIME types)
+  - `Accept` (which files, plus resume info) or `Decline`
+  - `Pause` / `Resume` / `Cancel`, and finally `TransferDone`
+  - Short text travels inside the control message itself.
+- **Data streams** (several in parallel): each chunk is a header `{transfer_id, file_id, index, len, blake3}` followed by its bytes.
 
 **Reliability engine**
-- Chunk size adaptive hai (1–8 MB). Har chunk ka BLAKE3 hash check hota hai. Mismatch ho to sirf woh chunk dobara aata hai.
-- Receiver ka flow:
-  1. Pehle disk space check
-  2. File **preallocate**
-  3. Chunks apne offsets pe likho (out‑of‑order bhi theek hai)
-  4. End pe poori file ka hash verify
+- Every chunk's BLAKE3 hash is checked. On a mismatch, only that chunk is sent again.
+- Receiver flow:
+  1. Check free disk space
+  2. **Preallocate** the file
+  3. Write chunks at their offsets (out of order is fine)
+  4. Verify the whole-file hash at the end
   5. `fsync`
-  6. Temp file se final naam pe **atomic rename**
+  6. **Atomic rename** from the temporary file to the final name
 
-  Is tarah adhoori file kabhi "complete" nazar nahi aayegi.
-- **Resume**: har adhoori file ke saath ek chhoti **sidecar journal** file hoti hai. Har stored chunk ka 40-byte record (index + hash) us mein append hota hai, is liye 100 GB file pe bhi bada bitmap baar baar nahi likhna padta. Resume pe receiver har claimed chunk ko dobara parh ke hash karta hai aur sirf sahi chunks rakhta hai. Reconnect pe `Accept` ke saath "mere paas yeh hai" jata hai, aur sender sirf missing chunks bhejta hai. App restart ke baad bhi resume hota hai.
-- **Backpressure**: QUIC flow control aur bounded queues. Memory flat rehti hai, chahe file 100 GB ki ho.
-- **Bahut saari chhoti files** (e.g. 10k files ka folder): inhe ek stream pe batch kar ke bhejo, har file ka alag handshake nahi.
-- **Compression** (optional zstd): sirf compressible files pe (txt, csv, code). jpg/mp4/zip pe skip.
-- Transfer ke dauran system ko **sleep se roko** (desktop keep‑awake, Android wake lock).
-- Network change detect ho to auto reconnect aur resume.
+  This way a half-written file never looks "complete".
+- **Resume:** every partial file has a small **sidecar journal**. Each stored chunk appends a 40-byte record (index + hash), so even a 100 GB file never rewrites a large bitmap. On resume, the receiver re-reads and re-hashes every claimed chunk and keeps only the good ones. On reconnect, `Accept` says "I already have these", and the sender sends only what is missing. Resume also works after an app restart.
+- **Backpressure:** QUIC flow control and bounded queues. Memory stays flat even for a 100 GB file.
+- **Many small files** (for example a folder of 10k files): batched on shared streams, with no per-file handshake.
+- **Compression** (optional zstd): only for compressible files (txt, csv, code). Skipped for jpg/mp4/zip.
+- **Keep the system awake** during transfers (desktop keep-awake, Android wake lock).
+- Reconnect and resume automatically when the network changes.
 
-**Mobile ke khaas masle**
-- **Android**: `content://` URIs ko Rust seedha nahi parh sakta. Plugin file descriptor khol ke Rust ko deta hai. Lambe transfers **foreground service** (`dataSync` type) mein chalte hain, notification ke saath. Received files MediaStore/Downloads mein save hoti hain.
-- **iOS**: background mein app jaldi suspend ho jati hai. Plugin `beginBackgroundTask` se thoda waqt leta hai. UI bata deti hai: "Bade transfer ke dauran app khuli rakhein." Received files app ke Documents (Files app mein nazar aate hain) ya Photos mein save hoti hain.
+**Mobile specifics**
+- **Android:** Rust cannot read `content://` URIs directly. The plugin opens a file descriptor and hands it to Rust. Long transfers run in a **foreground service** (`dataSync` type) with a notification. Received files go to MediaStore/Downloads. *(Today: files picked on the phone cannot be sent yet, and received files stay in the app's own storage.)*
+- **iOS:** apps are suspended quickly in the background. The plugin asks for extra time with `beginBackgroundTask`, and the UI says: "Keep the app open during large transfers." Received files go to the app's Documents folder (visible in the Files app) or to Photos. *(Today: Documents, with Files app sharing turned on.)*
 
 **Browser path: WebRTC DataChannel**
-- Reliable aur ordered channels, 2–4 parallel. Har message 64–256 KB ka. Backpressure `bufferedAmountLowThreshold` se.
-- Bade files browser ki RAM mein nahi rakhe jate. **File System Access API** (Chrome/Edge) ya **OPFS** (Safari/Firefox) ke zariye seedha disk pe stream hote hain.
-- Same protocol messages aur BLAKE3 browser mein bhi. Rust `onedrop-proto` ko **WASM** mein compile kar ke reuse karte hain (ek codebase).
-- App ki taraf WebRTC Rust mein (`str0m` ya `webrtc-rs`). Isi se browser ↔ app possible hota hai.
+- Reliable, ordered channels, 2–4 in parallel. Messages of 64–256 KB. Backpressure through `bufferedAmountLowThreshold`.
+- Large files are not held in browser memory. They stream straight to disk through the **File System Access API** (Chrome/Edge) or **OPFS** (Safari/Firefox).
+- The browser uses the same protocol messages and BLAKE3. The Rust `onedrop-proto` crate is compiled to **WASM** and reused (one codebase).
+- On the app side, WebRTC runs in Rust (`str0m` or `webrtc-rs`). This is what makes browser ↔ app possible.
 
 ---
 
 ## 5. Security
 
-- Pehli baar app chale to device keypair aur self‑signed cert banta hai. `device_id = hash(public key)`.
-- QUIC TLS mein custom verifier hota hai. Cert fingerprint ko discovery/QR wale fingerprint se **pin** karte hain (TOFU: trust on first use).
-- Pehli pairing pe dono screens pe same 6-digit verification code dikhta hai jise verify karna hai. Is se MITM se bachao hota hai, khaas kar public Wi‑Fi pe.
-- TLS crypto abhi `ring` se hai (X25519 key exchange), kyunke yeh Android/iOS pe cmake ke baghair compile hota hai. Phase 3 mein `aws-lc-rs` pe jayenge taake post-quantum (ML-KEM) key exchange mile.
-- Receiver ki approval ke baghair kuch save nahi hota.
-- Filename sanitization: `../`, absolute paths, Windows reserved names (`CON`, `NUL`…) aur lambe paths, sab block ya fix hote hain.
-- Web: signaling WSS pe hoti hai, room codes random hote hain, aur WebRTC DTLS se encrypted hota hai.
+- On first launch, the app creates a device key pair and a self-signed certificate. `device_id = hash(public key)`.
+- QUIC TLS uses a custom verifier. The certificate fingerprint is **pinned** to the one from discovery or the QR code (TOFU: trust on first use).
+- On the first pairing, both screens show the same 6-digit verification code for the user to compare. This protects against MITM, especially on public Wi‑Fi.
+- TLS crypto currently uses `ring` (X25519 key exchange), because it builds for Android and iOS without cmake. Phase 3 moves to `aws-lc-rs` for post-quantum (ML-KEM) key exchange.
+- Nothing is saved without the receiver's approval.
+- File name sanitization: `../`, absolute paths, Windows reserved names (`CON`, `NUL`…) and overlong paths are all blocked or fixed.
+- Web: signaling over WSS, random room codes, and WebRTC encrypted with DTLS.
 
 ---
 
-## 6. Signaling Server (website aur browser ↔ app ke liye)
+## 6. Signaling server (for the website and browser ↔ app)
 
-- Rust `axum` WebSocket server (core wali language hi).
-- Kaam: rooms banana (same public IP pe auto room, ya manual room code), peers ki list, aur SDP/ICE relay karna.
-- **File data kabhi server pe nahi aata**, is liye server bohot sasta aur scalable hai.
-- Docker image. Shuru mein ek chhota VPS/Fly.io kaafi hai. Scale ke liye Redis pub/sub ke saath horizontal instances.
-- Website (static React build) CDN pe (Cloudflare Pages / Vercel). Domain aur HTTPS zaroori hain.
-- TURN relay v1 mein nahi, kyunke product hi "same network" ka hai. STUN sirf public candidates ke liye.
+- A Rust `axum` WebSocket server (the same language as the core).
+- Its job: create rooms (an automatic room per public IP, or a manual room code), list peers, and relay SDP/ICE.
+- **File data never touches the server**, so the server is cheap and scales well.
+- Ships as a Docker image. A small VPS or Fly.io is enough at first. To scale, run several instances with Redis pub/sub.
+- The website (static React build) is served from a CDN (Cloudflare Pages / Vercel). It needs a domain and HTTPS.
+- No TURN relay in v1, because the product is about "the same network". STUN only for public candidates.
 
 ---
 
 ## 7. Production readiness
 
-- **Permissions**:
-  - macOS 15+ aur iOS: "Local Network" permission (Info.plist entries).
-  - Android: `INTERNET`, `ACCESS_WIFI_STATE`, `CHANGE_WIFI_MULTICAST_STATE`, `FOREGROUND_SERVICE_DATA_SYNC`, `POST_NOTIFICATIONS`.
-  - Windows installer khud firewall rule add karega.
-- **Packaging/Signing**:
-  - macOS notarization (Developer ID, universal arm64+x64)
+- **Permissions:**
+  - macOS 15+ and iOS: "Local Network" permission (Info.plist entries).
+  - Android: `INTERNET`, `ACCESS_NETWORK_STATE`, `ACCESS_WIFI_STATE`, `CHANGE_WIFI_MULTICAST_STATE`, and later `FOREGROUND_SERVICE_DATA_SYNC`, `POST_NOTIFICATIONS`.
+  - The Windows installer adds its own firewall rule.
+- **Packaging and signing:**
+  - macOS notarization (Developer ID, universal arm64 + x64)
   - Windows code signing (MSI/NSIS)
   - Linux AppImage + .deb + .rpm
   - Android AAB (Play Store) + APK
-  - iOS TestFlight/App Store
+  - iOS TestFlight / App Store
 
-  Apple Developer account ($99/yr) mac aur iOS dono ke liye chahiye.
-- **Auto‑update**: desktop pe signed updates (Tauri updater). Mobile store se update hota hai.
-- **Observability**: `tracing` logs (local file) aur opt‑in crash reports (Sentry). Koi personal data nahi.
-- **CI/CD**: GitHub Actions matrix. Desktop: mac/win/linux × x64/arm64. Android: Linux runner. iOS: macOS runner. Har ek build, test, sign aur release hota hai.
-- **Testing**:
-  - Unit aur property tests: chunking, resume bitmap, manifest.
-  - Protocol parsers ki fuzzing (`cargo-fuzz`).
-  - Network chaos: Linux `tc netem` se 1–10% packet loss, latency, aur beech mein link kaatna. Transfer phir bhi complete hona chahiye aur hash match hona chahiye.
-  - Web E2E: Playwright (Chrome, Firefox, WebKit).
-  - Real devices pe benchmarks: Mac ↔ Windows ↔ Android ↔ iPhone, 1 GB / 10 GB / 10k chhoti files.
-- **Performance targets**:
-  - Gigabit Ethernet saturate ho.
-  - Memory < ~150 MB (desktop) aur < ~80 MB (mobile), chahe file kitni badi ho.
-  - Beech mein disconnect ho jaye to < 5 sec mein resume.
+  An Apple Developer account ($99/year) is needed for both macOS and iOS.
+- **Auto-update:** signed updates on desktop (Tauri updater). Mobile updates come from the stores.
+- **Observability:** `tracing` logs (local file) and opt-in crash reports (Sentry). No personal data.
+- **CI/CD:** a GitHub Actions matrix. Desktop: mac/win/linux × x64/arm64. Android: Linux runner. iOS: macOS runner. Each one builds, tests, signs and releases.
+- **Testing:**
+  - Unit and property tests: chunking, resume bitmap, manifest.
+  - Fuzzing of the protocol parsers (`cargo-fuzz`).
+  - Network chaos: 1–10% packet loss, latency and cut links with Linux `tc netem`. Transfers must still finish with matching hashes.
+  - Web end-to-end tests: Playwright (Chrome, Firefox, WebKit).
+  - Benchmarks on real devices: Mac ↔ Windows ↔ Android ↔ iPhone, with 1 GB, 10 GB and 10k small files.
+- **Performance targets:**
+  - Saturate gigabit Ethernet.
+  - Memory under ~150 MB on desktop and under ~80 MB on mobile, whatever the file size.
+  - Resume within 5 s after a disconnect.
 
 ---
 
-## 8. Final Stack
+## 8. Stack
 
 | Layer | Choice |
 |---|---|
-| Core engine | **Rust**: `tokio`, `quinn`, `rustls`, `mdns-sd`, `blake3`, `postcard`, `ring`, `rusqlite` (history), `str0m`/`webrtc-rs` |
+| Core engine | **Rust**: `tokio`, `quinn`, `rustls`, `ring`, `mdns-sd`, `blake3`, `postcard`; later `str0m`/`webrtc-rs` for WebRTC |
 | App shell (desktop + mobile) | **Tauri 2** |
-| Mobile native bits | Custom `tauri-plugin-onedrop` (Kotlin + Swift) |
-| UI | **React + TypeScript + Vite + Tailwind**, mobile-first responsive |
-| Browser engine | WebRTC + Rust→WASM (`wasm-bindgen`) |
+| Mobile native parts | Today: small changes in the generated Android/iOS projects. Later: a `tauri-plugin-onedrop` plugin (Kotlin + Swift) |
+| UI | **React 19 + TypeScript + Vite**, plain CSS, mobile-first and responsive |
+| Browser engine | WebRTC + Rust → WASM (`wasm-bindgen`) |
 | Signaling | Rust `axum` WebSocket |
-| Storage | SQLite (history, trusted devices) + sidecar resume journal |
-| Monorepo | Cargo workspace + pnpm workspaces |
+| Storage | JSON files (settings, history, trusted devices) + a sidecar resume journal per partial file |
+| Monorepo | Cargo workspace + npm workspaces |
 
 ---
 
-## 9. Repo Structure
+## 9. Repository layout
+
+What exists today, plus the parts that are planned (marked *planned*):
 
 ```
 one_drop/
 ├── crates/
-│   ├── onedrop-proto/         # messages, manifest, chunk logic (IO‑free, WASM‑compatible)
-│   ├── onedrop-core/          # discovery, QUIC, WebRTC bridge, transfer engine, crypto, storage
-│   ├── onedrop-wasm/          # browser ke liye proto + blake3 bindings
+│   ├── onedrop-proto/         # messages, manifest, chunk logic (no I/O, WASM-ready)
+│   ├── onedrop-core/          # discovery, QUIC, transfer engine, crypto, resume
 │   ├── onedrop-cli/           # headless CLI (testing, benchmarks)
-│   ├── onedrop-signal/        # signaling server (axum)
-│   └── tauri-plugin-onedrop/  # Rust side + android/ (Kotlin) + ios/ (Swift)
+│   ├── onedrop-wasm/          # planned: proto + BLAKE3 bindings for the browser
+│   ├── onedrop-signal/        # planned: signaling server (axum)
+│   └── tauri-plugin-onedrop/  # planned: Rust side + android/ (Kotlin) + ios/ (Swift)
 ├── apps/
-│   └── client/                # React UI → web build + Tauri (src-tauri/: desktop + android + ios)
-├── packages/
-│   └── transport/             # TS Transport interface + NativeAdapter + WebRtcAdapter
+│   └── client/                # React UI → web build + Tauri (src-tauri/: desktop, gen/android, gen/apple)
+├── assets/brand/              # icons
 ├── docs/
 │   ├── ARCHITECTURE.md
-│   └── PROTOCOL.md
-└── .github/workflows/
+│   ├── PROTOCOL.md
+│   └── images/                # README screenshots
+└── .github/workflows/         # planned
 ```
 
 ---
 
 ## 10. Roadmap
 
-- **Phase 0: Core PoC** (zyada tar mukammal, 2026-12-17)
-  - [x] `onedrop-proto`, `onedrop-core` aur `onedrop-cli` (`onedrop id / list / receive / send`).
-  - [x] mDNS discovery: naam se device dhoondo, fingerprint khud pin ho.
+- **Phase 0: core proof of concept** (mostly done, 2026-12-17)
+  - [x] `onedrop-proto`, `onedrop-core` and `onedrop-cli` (`onedrop id / list / receive / send`).
+  - [x] mDNS discovery: find a device by name, with its fingerprint pinned automatically.
   - [x] QUIC + mutual TLS + fingerprint pinning, 4 parallel data streams.
-  - [x] Per-chunk BLAKE3, root hash, atomic rename, resume (connection kaat ke dobara bhejne pe sirf baaqi data).
-  - [x] Same Mac pe benchmark (loopback, release build): 1 GB ≈ 150 MB/s, memory ≈ 150 MB (4 streams). macOS pe limit har UDP packet ka system call hai.
-  - [x] `onedrop-core` Android (`aarch64-linux-android`) aur iOS (`aarch64-apple-ios`) ke liye compile hota hai.
-  - [ ] Do alag machines (Mac ↔ Windows) asal Wi‑Fi pe, 10 GB file, beech mein Wi‑Fi off/on.
-  - [ ] Linux pe `tc netem` packet-loss test.
-  - [ ] UDP multicast announce aur subnet scan fallback (abhi sirf mDNS hai).
-  - [ ] iOS multicast entitlement ki request Apple ko bhejna.
-- **Phase 1: App MVP (5 platforms)**
-  - Tauri app: mac/win/linux/android/ios.
-  - Device list, files/folder/text bhejna, accept/decline, progress, history.
-  - Desktop pe tray, mobile pe QR scan.
-  - Mobile plugin: NSD/Bonjour, file streams, foreground service.
-- **Phase 2: Website**
-  - Signaling server deploy.
+  - [x] Per-chunk BLAKE3, root hash, atomic rename, resume (after a cut connection, only the remaining data is sent).
+  - [x] Benchmark on one Mac (loopback, release build): 1 GB at about 150 MB/s, memory about 150 MB (4 streams). On macOS the limit is one system call per UDP packet.
+  - [x] `onedrop-core` builds for Android (`aarch64-linux-android`) and iOS (`aarch64-apple-ios`).
+  - [ ] Two separate machines (Mac ↔ Windows) on real Wi‑Fi, a 10 GB file, Wi‑Fi turned off and on mid-transfer.
+  - [ ] Packet-loss test with `tc netem` on Linux.
+  - [ ] UDP multicast announce and subnet scan fallback (only mDNS today).
+  - [ ] Request the iOS multicast entitlement from Apple.
+- **Phase 1: app MVP (5 platforms)**
+  - [x] Tauri app on macOS, with the Radar UI in light and dark themes.
+  - [x] Android app (tested on the emulator) and iOS app (tested in the simulator).
+  - [x] Device list, sending files, folders and text, accept/decline with a verification code, progress, history.
+  - [x] macOS Local Network permission check with a banner.
+  - [ ] Windows and Linux builds.
+  - [ ] Desktop tray / menu bar, notifications, keep-awake.
+  - [ ] QR connect from phones.
+  - [ ] Mobile native work: Android file access (`content://`) and Downloads, foreground service, iOS background task, Bonjour bridge or multicast entitlement for real iPhones.
+  - [ ] Tests on real phones.
+- **Phase 2: website**
+  - Deploy the signaling server.
   - Web client (browser ↔ browser).
-  - App ka WebRTC bridge (browser ↔ app).
-- **Phase 3: Hardening**
-  - Signing/notarization, store releases, auto‑update.
+  - WebRTC bridge in the app (browser ↔ app).
+- **Phase 3: hardening**
+  - Signing/notarization, store releases, auto-update.
   - TCP fallback, chaos tests, crash reporting, i18n.
 - **Phase 4: OS integration**
-  - Share sheet/extension, Windows context menu, clipboard sync, multi‑receiver.
+  - Share sheet/extension, Windows context menu, clipboard sync, several receivers.
 
 ---
 
----
-
-Wire format aur messages ki detail: [PROTOCOL.md](PROTOCOL.md)
+Wire format and message details: [PROTOCOL.md](PROTOCOL.md)

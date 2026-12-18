@@ -180,7 +180,7 @@ async fn sends_a_folder_with_everything_in_it() {
 async fn sends_text() {
     let mut rig = rig().await;
     rig.send(
-        Payload::Text("meeting 5 baje".into()),
+        Payload::Text("Meeting at 5, Room 3".into()),
         &SendOptions::default(),
     )
     .await
@@ -195,7 +195,7 @@ async fn sends_text() {
     })
     .await
     .unwrap();
-    assert_eq!(text, "meeting 5 baje");
+    assert_eq!(text, "Meeting at 5, Room 3");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

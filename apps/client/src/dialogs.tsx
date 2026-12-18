@@ -141,7 +141,7 @@ export function TextDialog({ ctx, peer, close }: { ctx: Ctx; peer: Peer; close: 
           className="input"
           rows={4}
           value={text}
-          placeholder="meeting 5 baje, Room 3"
+          placeholder="Meeting at 5, Room 3"
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => e.key === 'Enter' && (e.metaKey || e.ctrlKey) && send()}
         />
