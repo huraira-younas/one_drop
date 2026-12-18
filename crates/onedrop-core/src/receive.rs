@@ -1095,10 +1095,24 @@ struct Placed {
 /// gives every file its final path.
 fn place_files(save_dir: &Path, peer: &DeviceId, plan: Plan) -> Result<Placed> {
     let partial_dir = save_dir.join(PARTIAL_DIR);
+    // What each top-level folder may hold, lowercased and relative to it:
+    // its files and folders and the folders between.
+    let mut inside: HashMap<String, HashSet<String>> = HashMap::new();
+    let paths = plan
+        .dirs
+        .iter()
+        .chain(plan.files.iter().map(|(_, parts)| parts));
+    for parts in paths.filter(|parts| parts.len() > 1) {
+        let known = inside.entry(parts[0].to_lowercase()).or_default();
+        for n in 2..=parts.len() {
+            known.insert(parts[1..n].join("/").to_lowercase());
+        }
+    }
     let mut chosen = HashMap::new();
     let mut top_records = Vec::new();
     for (key, (name, content)) in plan.tops {
-        let (folder, record) = choose_top(save_dir, &partial_dir, peer, &name, &content)?;
+        let known = inside.remove(&key).unwrap_or_default();
+        let (folder, record) = choose_top(save_dir, &partial_dir, peer, &name, &content, &known)?;
         top_records.push(record);
         chosen.insert(key, folder);
     }
@@ -1149,14 +1163,16 @@ fn numbered_name(name: &str, n: u32) -> String {
 /// new one (`Photos`, else `Photos (1)`, ...), so a sender can never add
 /// files to a folder that was already there. If an interrupted try of the
 /// same offer made one, and that very folder is still there (same disk
-/// identity, not just the same name), it is filled up instead. Returns the
-/// folder name and the note that remembers it.
+/// identity, not just the same name) and holds nothing but what this offer
+/// puts there, it is filled up instead. Returns the folder name and the note
+/// that remembers it.
 fn choose_top(
     save_dir: &Path,
     partial_dir: &Path,
     peer: &DeviceId,
     name: &str,
     content: &[u8; 32],
+    known: &HashSet<String>,
 ) -> Result<(String, PathBuf)> {
     let key = blake3::Hasher::new()
         .update(b"onedrop/top/v2")
@@ -1175,7 +1191,11 @@ fn choose_top(
                     .ok()
                     .filter(|m| m.is_dir())
                     .and_then(|m| dir_identity(&m))
-                    .is_some_and(|now| now == id);
+                    .is_some_and(|now| now == id)
+                // Disks reuse the identity of a deleted folder, so a folder
+                // the user made again could pass for the old one; theirs
+                // would hold something this offer does not.
+                && holds_only(&save_dir.join(folder), known);
             if same {
                 // Written again so the clean-up of old partial files sees
                 // that it is still in use.
@@ -1202,6 +1222,43 @@ fn choose_top(
     fs::write(&record, format!("{chosen}\n{id}\n"))
         .with_context(|| format!("writing {}", record.display()))?;
     Ok((chosen, record))
+}
+
+/// Whether everything in `dir` is one of `known` (relative, lowercased
+/// paths), apart from files the system adds by itself.
+fn holds_only(dir: &Path, known: &HashSet<String>) -> bool {
+    const SYSTEM: [&str; 3] = [".ds_store", "thumbs.db", "desktop.ini"];
+    let mut stack = vec![(dir.to_path_buf(), String::new())];
+    let mut seen = 0usize;
+    while let Some((path, rel)) = stack.pop() {
+        let Ok(read) = fs::read_dir(&path) else {
+            return false;
+        };
+        for entry in read {
+            let Ok(entry) = entry else {
+                return false;
+            };
+            let name = entry.file_name().to_string_lossy().to_lowercase();
+            if SYSTEM.contains(&name.as_str()) {
+                continue;
+            }
+            seen += 1;
+            let sub = if rel.is_empty() {
+                name
+            } else {
+                format!("{rel}/{name}")
+            };
+            if seen > known.len() || !known.contains(&sub) {
+                return false;
+            }
+            match entry.file_type() {
+                Ok(t) if t.is_dir() => stack.push((entry.path(), sub)),
+                Ok(t) if t.is_file() => {}
+                _ => return false,
+            }
+        }
+    }
+    true
 }
 
 /// Deletes partial downloads in `save_dir` that nobody resumed within
@@ -1545,6 +1602,37 @@ mod tests {
             ]
         );
         assert_eq!(plan.tops.len(), 1, "a/ and A/ are one folder");
+    }
+
+    #[test]
+    fn a_folder_that_holds_the_users_files_is_not_filled() {
+        let dir = tempfile::tempdir().unwrap();
+        let save = dir.path();
+        let partial = save.join(PARTIAL_DIR);
+        fs::create_dir_all(&partial).unwrap();
+        let peer = crate::Identity::generate()
+            .unwrap()
+            .fingerprint()
+            .device_id();
+        let content = [7u8; 32];
+        let known: HashSet<String> = ["sub".to_owned(), "sub/a.txt".to_owned()].into();
+        let choose = || {
+            choose_top(save, &partial, &peer, "proj", &content, &known)
+                .unwrap()
+                .0
+        };
+
+        assert_eq!(choose(), "proj");
+        // The same folder, holding only what the offer puts there, is
+        // filled up again.
+        fs::create_dir(save.join("proj/sub")).unwrap();
+        fs::write(save.join("proj/sub/a.txt"), b"a").unwrap();
+        fs::write(save.join("proj/.DS_Store"), b"").unwrap();
+        assert_eq!(choose(), "proj");
+        // Something of the user's in it, as when a folder they made again
+        // got the old one's disk identity: a new folder instead.
+        fs::write(save.join("proj/sub/mine.txt"), b"mine").unwrap();
+        assert_eq!(choose(), "proj (1)");
     }
 
     #[test]
