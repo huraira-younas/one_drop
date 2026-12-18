@@ -48,6 +48,8 @@ export function History({ ctx }: { ctx: Ctx }) {
 
 function Row({ ctx, h }: { ctx: Ctx; h: Item }) {
   const { run } = ctx;
+  // Phones cannot open or show files in another app yet.
+  const files = ctx.snap.me.kind !== 'mobile';
   const out = h.dir === 'out';
   const ok = h.status === 'done';
   const size = h.kind === 'text' ? 'Text' : bytes(h.totalBytes);
@@ -71,12 +73,12 @@ function Row({ ctx, h }: { ctx: Ctx; h: Item }) {
           Copy
         </button>
       )}
-      {ok && !out && h.kind === 'file' && (
+      {files && ok && !out && h.kind === 'file' && (
         <button className="btn sm" onClick={() => run(api.open(h.id))}>
           Open
         </button>
       )}
-      {ok && h.kind !== 'text' && (
+      {files && ok && h.kind !== 'text' && (
         <button className="btn sm" onClick={() => run(api.reveal(h.id))}>
           Show
         </button>

@@ -61,24 +61,26 @@ pub async fn pick_and_send(
     folder: bool,
 ) -> Res<Option<String>> {
     let picked = tauri::async_runtime::spawn_blocking(move || {
-        let dialog = app.dialog().file();
         if folder {
-            dialog
-                .set_title("Choose a folder to send")
-                .blocking_pick_folder()
-                .map(|p| vec![p])
+            pick_folder(&app, "Choose a folder to send").map(|p| p.map(|p| vec![p]))
         } else {
-            dialog
+            Ok(app
+                .dialog()
+                .file()
                 .set_title("Choose files to send")
-                .blocking_pick_files()
+                .blocking_pick_files())
         }
     })
     .await
-    .map_err(msg)?;
+    .map_err(msg)??;
     let Some(picked) = picked else {
         return Ok(None);
     };
     let paths: Vec<PathBuf> = picked.into_iter().filter_map(|p| p.into_path().ok()).collect();
+    if paths.is_empty() {
+        // Android hands out content:// links, which are not files yet.
+        return Err("One Drop cannot read these files on this device yet.".into());
+    }
     engine
         .send_to(&peer_id, Outgoing::Paths(paths))
         .map(Some)
@@ -170,19 +172,27 @@ pub async fn set_auto_accept(engine: Eng<'_>, on: bool) -> Res<()> {
 /// picker.
 #[tauri::command]
 pub async fn choose_save_dir(app: AppHandle, engine: Eng<'_>) -> Res<bool> {
-    let picked = tauri::async_runtime::spawn_blocking(move || {
-        app.dialog()
-            .file()
-            .set_title("Where should received files go?")
-            .blocking_pick_folder()
-    })
-    .await
-    .map_err(msg)?;
+    let picked =
+        tauri::async_runtime::spawn_blocking(move || pick_folder(&app, "Where should received files go?"))
+            .await
+            .map_err(msg)??;
     let Some(dir) = picked.and_then(|p| p.into_path().ok()) else {
         return Ok(false);
     };
     engine.set_save_dir(dir).map_err(msg)?;
     Ok(true)
+}
+
+/// Asks for a folder. `None` if the user closed the picker.
+#[cfg(desktop)]
+fn pick_folder(app: &AppHandle, title: &str) -> Res<Option<tauri_plugin_dialog::FilePath>> {
+    Ok(app.dialog().file().set_title(title).blocking_pick_folder())
+}
+
+/// Phones have no folder picker.
+#[cfg(mobile)]
+fn pick_folder(_app: &AppHandle, _title: &str) -> Res<Option<tauri_plugin_dialog::FilePath>> {
+    Err("Folders cannot be chosen on this device yet.".into())
 }
 
 #[tauri::command]

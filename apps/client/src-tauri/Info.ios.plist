@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Finding and reaching devices on the local network. -->
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>One Drop finds your other devices on this network and sends files straight to them.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_onedrop._udp</string>
+	</array>
+	<!-- Received files go to Documents; these show them in the Files app. -->
+	<key>UIFileSharingEnabled</key>
+	<true/>
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<true/>
+</dict>
+</plist>

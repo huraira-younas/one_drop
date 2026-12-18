@@ -947,6 +947,10 @@ h2 {
   gap: 8px;
 }
 
+.three.two {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
 .mini {
   display: flex;
   flex-direction: column;
@@ -1151,6 +1155,8 @@ textarea.input {
   align-items: center;
   justify-content: center;
   padding: 24px;
+  /* Room for the on-screen keyboard (see useKeyboardInset). */
+  padding-bottom: calc(24px + var(--keyboard, 0px));
 }
 
 .dialog {
@@ -1424,7 +1430,7 @@ textarea.input {
 
   .overlay {
     align-items: flex-end;
-    padding: 0;
+    padding: 0 0 var(--keyboard, 0px);
   }
 
   .dialog,
@@ -1646,21 +1652,24 @@ textarea.input {
   }
 }
 
-/* Thin scroll bars where the system draws thick ones (not macOS). */
-.app:not(.mac) ::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
-}
+/* Thin scroll bars where the system draws thick ones (Windows, Linux).
+   Touch screens keep their own bars, which show only while scrolling. */
+@media (hover: hover) and (pointer: fine) {
+  .app:not(.mac) ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
 
-.app:not(.mac) ::-webkit-scrollbar-thumb {
-  border: 3px solid transparent;
-  border-radius: 99px;
-  background: var(--line-strong);
-  background-clip: padding-box;
-}
+  .app:not(.mac) ::-webkit-scrollbar-thumb {
+    border: 3px solid transparent;
+    border-radius: 99px;
+    background: var(--line-strong);
+    background-clip: padding-box;
+  }
 
-.app:not(.mac) ::-webkit-scrollbar-track {
-  background: transparent;
+  .app:not(.mac) ::-webkit-scrollbar-track {
+    background: transparent;
+  }
 }
 
 @keyframes page-in {

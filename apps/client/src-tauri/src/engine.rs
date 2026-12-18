@@ -47,6 +47,8 @@ pub struct Engine {
     app: AppHandle,
     identity: Identity,
     data_dir: PathBuf,
+    /// Where files go until the user picks a folder.
+    default_save_dir: PathBuf,
     kind: DeviceKind,
     state: Mutex<State>,
     receiver: OnceLock<Arc<Receiver>>,
@@ -145,6 +147,7 @@ impl Engine {
         std::fs::create_dir_all(&data_dir)
             .with_context(|| format!("creating {}", data_dir.display()))?;
         let identity = Identity::load_or_create(&data_dir)?;
+        let default_save_dir = default_save_dir(&app, &data_dir);
         let kind = if cfg!(any(target_os = "android", target_os = "ios")) {
             DeviceKind::Mobile
         } else {
@@ -159,6 +162,7 @@ impl Engine {
             app,
             identity,
             data_dir,
+            default_save_dir,
             kind,
             state: Mutex::new(state),
             receiver: OnceLock::new(),
@@ -202,7 +206,7 @@ impl Engine {
         st.settings
             .save_dir
             .clone()
-            .unwrap_or_else(|| default_save_dir(&self.data_dir))
+            .unwrap_or_else(|| self.default_save_dir.clone())
     }
 
     // ---- network ----------------------------------------------------------
@@ -1352,11 +1356,19 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-fn default_save_dir(data_dir: &Path) -> PathBuf {
-    dirs::download_dir()
-        .or_else(dirs::home_dir)
-        .map(|d| d.join("One Drop"))
-        .unwrap_or_else(|| data_dir.join("Received"))
+/// Computers save to Downloads/One Drop. Phones keep files in the app's own
+/// storage for now: on iOS that is Documents, which the Files app shows.
+fn default_save_dir(app: &AppHandle, data_dir: &Path) -> PathBuf {
+    let dir = if cfg!(target_os = "ios") {
+        app.path().document_dir().ok()
+    } else if cfg!(target_os = "android") {
+        None
+    } else {
+        dirs::download_dir()
+            .or_else(dirs::home_dir)
+            .map(|d| d.join("One Drop"))
+    };
+    dir.unwrap_or_else(|| data_dir.join("Received"))
 }
 
 /// IPv4 LAN addresses, for showing and pairing.

@@ -110,6 +110,30 @@ function NetworkBlocked({ ctx }: { ctx: Ctx }) {
   );
 }
 
+/** Keeps dialogs above the on-screen keyboard. iOS shrinks only the visual
+ *  viewport when the keyboard opens, not the page, so `--keyboard` says how
+ *  much of the page's bottom it covers. Zero everywhere else. */
+function useKeyboardInset() {
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const root = document.documentElement;
+    const update = () => {
+      // Pinch zoom also shrinks the visual viewport; that is not a keyboard.
+      const zoomed = Math.abs(vv.scale - 1) > 0.01;
+      const covered = zoomed ? 0 : Math.max(0, window.innerHeight - vv.height - vv.offsetTop);
+      root.style.setProperty('--keyboard', `${Math.round(covered)}px`);
+    };
+    update();
+    vv.addEventListener('resize', update);
+    vv.addEventListener('scroll', update);
+    return () => {
+      vv.removeEventListener('resize', update);
+      vv.removeEventListener('scroll', update);
+    };
+  }, []);
+}
+
 function useSystemDark(): boolean {
   const query = '(prefers-color-scheme: dark)';
   const [dark, setDark] = useState(() => matchMedia(query).matches);
@@ -138,6 +162,7 @@ export function App() {
   const lastReview = useRef<Item | null>(null);
   const seenOffers = useRef(new Set<string>());
   const sysDark = useSystemDark();
+  useKeyboardInset();
 
   useEffect(() => {
     const stop = onState(setSnap);

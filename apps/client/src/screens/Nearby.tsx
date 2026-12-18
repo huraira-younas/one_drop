@@ -29,6 +29,8 @@ export function Nearby({ ctx }: { ctx: Ctx }) {
   const moving = usePresence(live, (i) => i.id);
   const offer = snap.items.find((i) => i.status === 'waiting');
   const me = snap.me;
+  // Phones have no folder picker and nothing to drop.
+  const phone = me.kind === 'mobile';
   const blocked = snap.network.localNetworkBlocked;
 
   // A device keeps its place on the radar for as long as it is around, so
@@ -212,16 +214,18 @@ export function Nearby({ ctx }: { ctx: Ctx }) {
                 <span className={'trust' + (sel.trusted ? ' yes' : '')}>{sel.trusted ? 'Trusted' : 'New'}</span>
               </div>
               <button className="dropzone" onClick={() => pickFiles(false)}>
-                <strong>Drop files or folders here</strong>
-                <span className="small muted">or click to choose · any type, any size</span>
+                <strong>{phone ? 'Choose files to send' : 'Drop files or folders here'}</strong>
+                <span className="small muted">{phone ? 'Any type, any size' : 'or click to choose · any type, any size'}</span>
               </button>
-              <div className="three">
+              <div className={'three' + (phone ? ' two' : '')}>
                 <button className="btn primary" onClick={() => pickFiles(false)}>
                   Files
                 </button>
-                <button className="btn" onClick={() => pickFiles(true)}>
-                  Folder
-                </button>
+                {!phone && (
+                  <button className="btn" onClick={() => pickFiles(true)}>
+                    Folder
+                  </button>
+                )}
                 <button className="btn" onClick={() => ctx.open('text')}>
                   Text
                 </button>

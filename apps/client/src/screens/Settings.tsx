@@ -76,9 +76,11 @@ export function Settings({ ctx }: { ctx: Ctx }) {
               {s.saveDir}
             </strong>
           </span>
-          <button className="btn md" onClick={() => run(api.chooseSaveDir())}>
-            Change
-          </button>
+          {!phone && (
+            <button className="btn md" onClick={() => run(api.chooseSaveDir())}>
+              Change
+            </button>
+          )}
         </div>
       </div>
 
