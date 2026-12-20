@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { api, inTauri, onFileDrag, onState } from './api';
 import { hideSplash } from './splash';
 import { Logo, Moon, Sun, TabIcons } from './icons';
-import { thisDevice } from './format';
+import { names, sentLine, thisDevice } from './format';
 import { usePresence } from './presence';
 import { Nearby } from './screens/Nearby';
 import { Transfers } from './screens/Transfers';
@@ -18,8 +18,14 @@ export type Sheet = null | 'text' | 'pair';
 /** What every screen gets. */
 export interface Ctx {
   snap: Snapshot;
+  /** The first picked device. */
   sel: Peer | null;
+  /** Every picked device; sends go to all of them. */
+  sels: Peer[];
+  /** Picks only this device. */
   pick: (id: string) => void;
+  /** Adds the device to the picked ones, or takes it out. */
+  toggle: (id: string) => void;
   go: (tab: Tab) => void;
   open: (sheet: Sheet) => void;
   review: (item: Item) => void;
@@ -156,7 +162,8 @@ export function App() {
   const [tab, setTab] = useState<Tab>('nearby');
   const [shown, setShown] = useState<Tab>('nearby');
   const scrollRef = useRef<HTMLDivElement>(null);
-  const [selId, setSelId] = useState<string | null>(null);
+  const [selIds, setSelIds] = useState<string[]>([]);
+  const pickOne = useCallback((id: string) => setSelIds([id]), []);
   const [sheet, setSheet] = useState<Sheet>(null);
   const [reviewId, setReviewId] = useState<string | null>(null);
   const [toast, setToast] = useState<{ msg: string; id: number; out: boolean } | null>(null);
@@ -182,6 +189,19 @@ export function App() {
       window.setTimeout(() => setToast((t) => (t?.id === id ? null : t)), 3700),
     ];
   }, []);
+
+  // An onedrop:// link (the camera app read another device's QR code):
+  // pick that device, once per link, even after a reload.
+  const link = snap?.openedLink;
+  useEffect(() => {
+    if (!link || sessionStorage.getItem('onedrop.link') === String(link.id)) return;
+    sessionStorage.setItem('onedrop.link', String(link.id));
+    if (link.peerId) {
+      setSelIds([link.peerId]);
+      setTab('nearby');
+      flash('Found the device. Send something to connect.');
+    } else if (link.error) flash(link.error);
+  }, [link, flash]);
 
   // The old page fades out, then the new one fades in from the top.
   useEffect(() => {
@@ -234,9 +254,25 @@ export function App() {
     if (loaded) hideSplash();
   }, [loaded]);
 
-  // The selected device, falling back to the first one found.
+  // The picked devices that are still around. Until the user picks one,
+  // the first device found; once they have, never another one in place of
+  // devices that left.
   const peers = snap?.peers ?? [];
-  const sel = peers.find((p) => p.id === selId) ?? peers[0] ?? null;
+  const picked = selIds.map((id) => peers.find((p) => p.id === id)).filter((p): p is Peer => !!p);
+  const sels = selIds.length ? picked : peers.slice(0, 1);
+  const sel = sels[0] ?? null;
+  const toggle = useCallback(
+    (id: string) =>
+      setSelIds((ids) => {
+        // Start from what is shown as picked (maybe the first device).
+        const now = ids.filter((x) => peers.some((p) => p.id === x));
+        const base = ids.length ? now : peers.slice(0, 1).map((p) => p.id);
+        if (!base.includes(id)) return [...base, id];
+        // At least one stays picked.
+        return base.length > 1 ? base.filter((x) => x !== id) : base;
+      }),
+    [peers],
+  );
 
   // A new incoming offer opens its dialog, unless another dialog is up.
   const waiting = useMemo(() => (snap?.items ?? []).filter((i) => i.status === 'waiting'), [snap]);
@@ -288,18 +324,21 @@ export function App() {
   const blockedNow = snap?.network.localNetworkBlocked ?? false;
   const netBanner = usePresence(useMemo(() => (blockedNow ? ['net'] : []), [blockedNow]), (k) => k, 320);
 
-  // Files dragged onto the window go to the selected device.
-  const selRef = useRef(sel);
-  selRef.current = sel;
+  // Files dragged onto the window go to the picked devices.
+  const selRef = useRef(sels);
+  selRef.current = sels;
+  const peersRef = useRef(peers);
+  peersRef.current = peers;
   useEffect(
     () =>
       onFileDrag((d) => {
         if ('over' in d) return setDragging(d.over);
         setDragging(false);
-        const target = selRef.current;
-        if (!target) return flash('Pick a device first, then drop the files.');
-        const sending = 'files' in d ? api.sendFiles(target.id, d.files) : api.sendPaths(target.id, d.dropped);
-        run(sending, `Sending to ${target.name}`);
+        const targets = selRef.current;
+        if (!targets.length) return flash('Pick a device first, then drop the files.');
+        const ids = targets.map((p) => p.id);
+        const batch = 'files' in d ? { files: d.files } : { paths: d.dropped };
+        void run(api.send(ids, batch)).then((r) => r && flash(sentLine(r, peersRef.current)));
       }),
     [flash, run],
   );
@@ -320,7 +359,9 @@ export function App() {
   const ctx: Ctx = {
     snap,
     sel,
-    pick: setSelId,
+    sels,
+    pick: pickOne,
+    toggle,
     go: (t) => {
       setTab(t);
       setSheet(null);
@@ -438,7 +479,7 @@ export function App() {
       {snap.shared && !confirming && !reviewing && !sheet && !pairingShown && (
         <ShareDialog ctx={ctx} shared={snap.shared} close={() => void ctx.run(api.dropShared())} />
       )}
-      {sheet === 'text' && sel && <TextDialog ctx={ctx} peer={sel} close={() => setSheet(null)} />}
+      {sheet === 'text' && sels.length > 0 && <TextDialog ctx={ctx} peers={sels} close={() => setSheet(null)} />}
       {sheet === 'pair' && <PairDialog ctx={ctx} close={() => setSheet(null)} />}
       {toast && (
         <div className={'toast' + (toast.out ? ' out' : '')} role="status" key={toast.id}>
@@ -446,7 +487,7 @@ export function App() {
         </div>
       )}
       {dragging && (
-        <div className="drop-overlay">{sel ? `Drop to send to ${sel.name}` : 'Pick a device first'}</div>
+        <div className="drop-overlay">{sels.length ? `Drop to send to ${names(sels)}` : 'Pick a device first'}</div>
       )}
     </div>
   );

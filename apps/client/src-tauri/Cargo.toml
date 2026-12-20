@@ -25,27 +25,42 @@ qrcode = { version = "0.15", default-features = false }
 quinn = { version = "0.11.12", default-features = false }
 serde.workspace = true
 serde_json = "1"
-tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri = { version = "2", features = ["tray-icon", "image-png", "macos-private-api"] }
 tauri-plugin-clipboard-manager = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "sync", "time"] }
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
+tauri-plugin-deep-link = "2"
 
 # Desktop only: notifications, and in-app updates from GitHub Releases.
 # Phones update through their stores or by installing the new APK.
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-notification = "2"
-tauri-plugin-single-instance = "2"
+tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
 tauri-plugin-updater = "2"
 
-# Keeping Windows awake during transfers.
+# Linux: checking that the tray icon library is there before using it.
 [target.'cfg(target_os = "linux")'.dependencies]
 libloading = "0.7"
 
+# macOS: fading Quick Drop in like a system panel.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "NSAnimation", "NSAnimationContext", "NSResponder", "NSWindow"] }
+
+# Windows: keeping awake during transfers, and the Explorer menu entry.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_System_Power"] }
+winreg = "0.56"
+
+# iPhone: asking for time to finish a transfer after leaving the screen.
+[target.'cfg(target_os = "ios")'.dependencies]
+block2 = "0.6"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString"] }
+objc2-ui-kit = { version = "0.3", default-features = false, features = ["std", "block2", "UIApplication", "UIResponder"] }
 
 # Phones only: scanning another device's QR code to connect.
 [target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]

@@ -1,0 +1,83 @@
+# Checks every push to main and every pull request:
+#
+# - Lint and tests on Linux and Windows (the release workflow builds macOS,
+#   and the Mac is where most work happens).
+# - A lossy network: two CLI copies send over a loopback with packet loss,
+#   delay and reordering, a transfer that breaks and resumes, and a folder of
+#   many small files (scripts/chaos.sh).
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux
+            runner: ubuntu-24.04
+          - name: Windows
+            runner: windows-latest
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup
+        with:
+          cache-key: ci-${{ matrix.name }}
+
+      # The app crate embeds the built interface, so it must exist before Rust compiles.
+      - name: Build the interface
+        run: npm run build:web -w @onedrop/client
+
+      - name: Type-check the interface
+        if: runner.os == 'Linux'
+        run: npm run check
+
+      - name: Formatting
+        if: runner.os == 'Linux'
+        run: cargo fmt --all --check
+
+      - name: Lint
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test --workspace
+
+  chaos:
+    name: Lossy network
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup
+        with:
+          cache-key: chaos
+          linux-libraries: 'false'
+
+      - name: Build the CLI
+        run: cargo build --release -p onedrop-cli
+
+      - name: Send over a bad network
+        run: scripts/chaos.sh

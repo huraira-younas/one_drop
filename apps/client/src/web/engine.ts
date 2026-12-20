@@ -10,7 +10,7 @@ import { loadIdentity, type Identity } from './identity';
 import { Link, type Ctl } from './link';
 import { cleanCode, Lobby, networkRooms, newCode, showCode, type Hello, type Signal } from './lobby';
 import { download, newInbox, zip, type FileSink, type Inbox, type Saved } from './store';
-import { load, randomHex, save, storeKey } from './util';
+import { cleanLabel, enc, load, randomHex, save, storeKey } from './util';
 
 /** The public address of the website, for QR codes shown by the app. */
 export const SITE = 'https://huraira-younas.github.io/one_drop/';
@@ -18,8 +18,16 @@ export const SITE = 'https://huraira-younas.github.io/one_drop/';
 export const WEB = 'web:';
 export const isWebId = (id: string) => id.startsWith(WEB) || id.startsWith('w-');
 
+/** What sending needs of a file. A `File` is one; in the app, files picked
+ *  through the system read their bytes through Rust. */
+export interface FileSource {
+  name: string;
+  size: number;
+  slice(start: number, end: number): { arrayBuffer(): Promise<ArrayBuffer> };
+}
+
 export interface PickedFile {
-  file: File;
+  file: FileSource;
   /** Relative path, "Photos/IMG_1.jpg" for a folder. */
   path: string;
 }
@@ -42,6 +50,8 @@ interface Outgoing {
   confirmed?: (ok: boolean) => void;
   doneAck?: () => void;
   acked: number;
+  /** Called once the send is over, however it ended. */
+  ended?: () => void;
 }
 
 interface Incoming {
@@ -54,7 +64,12 @@ interface Incoming {
   left: number;
   chain: Promise<void>;
   received: number;
+  /** Bytes handed to storage so far; the sender must not get far ahead. */
+  written: number;
   limit: number;
+  /** Files started so far, and the name the offer gave. */
+  files: number;
+  offerName: string;
 }
 
 const PEER_TTL = 25_000;
@@ -62,6 +77,14 @@ const CHUNK_READ = 1024 * 1024;
 const WINDOW = 16 * 1024 * 1024;
 const ACK_EVERY = 2 * 1024 * 1024;
 const MAX_TEXT = 100_000;
+/** Control messages over 64 KB are dropped, so an offer carrying text stays
+ *  well below that. */
+const MAX_OFFER_BYTES = 60_000;
+/** Offers from one device that may wait for an answer at once. */
+const MAX_WAITING = 4;
+/** Devices and connections kept at once; anyone in a room can make up ids. */
+const MAX_PEERS = 256;
+const MAX_LINKS = 32;
 
 function detectOs(): Os {
   const ua = navigator.userAgent;
@@ -133,6 +156,7 @@ export class WebEngine {
   readonly supported = typeof RTCPeerConnection !== 'undefined';
   /** One Drop was opened in another tab of this browser, which took over. */
   private elsewhere = false;
+  private announced = 0;
   /** Set by the app: devices it already sees on the network. */
   hideApps = new Set<string>();
   app: AppSide | null = null;
@@ -180,7 +204,8 @@ export class WebEngine {
     }
     // Code rooms work at once; the network's room follows when STUN answers,
     // so the page never waits on it.
-    await this.lobby.setRooms(this.roomKeys());
+    // Code rooms take a moment to work out; the page does not wait for them.
+    void this.lobby.setRooms(this.roomKeys());
     void this.refreshRooms();
     setInterval(() => void this.refreshRooms(), 60_000);
     window.addEventListener('online', () => void this.refreshRooms());
@@ -234,12 +259,17 @@ export class WebEngine {
   }
 
   private heard(h: Hello, room: string) {
+    if (!this.peers.has(h.id) && this.peers.size >= MAX_PEERS) return;
     const rooms = this.peers.get(h.id)?.rooms ?? new Set<string>();
     const newHere = !rooms.has(room);
     rooms.add(room);
     this.peers.set(h.id, { ...h, seen: Date.now(), rooms });
-    // Answer right away in a room where it is new, so it sees us at once.
-    if (newHere) this.lobby.announce();
+    // Answer right away in a room where it is new, so it sees us at once
+    // (at most every 2 s, so made-up devices cannot make us flood relays).
+    if (newHere && Date.now() - this.announced > 2000) {
+      this.announced = Date.now();
+      this.lobby.announce();
+    }
     const waiting = this.waitingFor.get(room);
     if (waiting) {
       this.waitingFor.delete(room);
@@ -334,6 +364,7 @@ export class WebEngine {
   // --- links ------------------------------------------------------------------
 
   private link(id: string): Link {
+    if (id === this.me.id) throw 'That is this device.';
     let l = this.links.get(id);
     if (l && !l.closed) return l;
     l = new Link(this.me, id, this.lobby, {
@@ -346,7 +377,11 @@ export class WebEngine {
   }
 
   private signal(from: string, data: Signal) {
-    if (!/^[0-9a-f]{32}$/.test(from)) return;
+    if (!/^[0-9a-f]{32}$/.test(from) || from === this.me.id) return;
+    const known = this.links.get(from);
+    if (known && !known.closed) return void known.signal(data);
+    // Only an offer starts a new connection, and only so many at once.
+    if (!('sdp' in data) || data.sdp?.type !== 'offer' || this.links.size >= MAX_LINKS) return;
     void this.link(from).signal(data);
   }
 
@@ -356,6 +391,7 @@ export class WebEngine {
       if (o.link === link && ['connecting', 'asking', 'active', 'paused'].includes(o.item.status)) {
         this.fail(o.item, 'The connection dropped. Send it again.');
         o.wake?.();
+        o.confirmed?.(false);
         o.answered?.(false);
       }
     }
@@ -421,7 +457,7 @@ export class WebEngine {
     return item;
   }
 
-  sendFiles(peerId: string, files: PickedFile[], folder = false): string {
+  sendFiles(peerId: string, files: PickedFile[], folder = false, ended?: () => void): string {
     if (this.elsewhere) throw ELSEWHERE;
     if (!files.length) throw 'Nothing to send';
     const total = files.reduce((n, f) => n + f.file.size, 0);
@@ -433,14 +469,14 @@ export class WebEngine {
       count: files.length,
       totalBytes: total,
     });
-    void this.run({ item, files, paused: false, acked: 0 });
+    void this.run({ item, files, paused: false, acked: 0, ended });
     return item.id;
   }
 
   sendText(peerId: string, text: string): string {
     if (this.elsewhere) throw ELSEWHERE;
     if (!text.trim()) throw 'Type something to send';
-    if (text.length > MAX_TEXT) throw 'That text is too long to send. Send it as a file.';
+    if (text.length > MAX_TEXT || enc.encode(JSON.stringify(text)).length > MAX_OFFER_BYTES) throw 'That text is too long to send. Send it as a file.';
     const item = this.newItem(peerId, { kind: 'text', name: text.slice(0, 200), text, count: 0 });
     void this.run({ item, files: [], text, paused: false, acked: 0 });
     return item.id;
@@ -463,7 +499,11 @@ export class WebEngine {
         link.send({ t: 'check' });
         const ok = await new Promise<boolean>((done) => (o.confirmed = done));
         item.confirm = false;
-        if (!ok) return this.setStatus(item, 'cancelled');
+        if (!ok) {
+          // Cancelled, or the link dropped (then it already failed).
+          if ((item.status as Status) !== 'failed') this.setStatus(item, 'cancelled');
+          return;
+        }
         this.checked.add(remote);
       }
       item.code = null;
@@ -490,6 +530,8 @@ export class WebEngine {
     } catch (e) {
       if (!['cancelled', 'declined', 'done'].includes(item.status)) this.fail(item, e instanceof Error ? e.message : String(e));
       this.emit();
+    } finally {
+      o.ended?.();
     }
   }
 
@@ -557,7 +599,7 @@ export class WebEngine {
   private control(link: Link, msg: Ctl) {
     const remote = link.remoteId;
     if (msg.t === 'check') {
-      if (this.isTrusted(remote) || !link.code) return;
+      if (this.isTrusted(remote) || !link.code || this.settings.visibility !== 'everyone') return;
       const peerId = WEB + remote;
       this.pairing = this.pairing.filter((p) => p.peerId !== peerId);
       this.pairing.push({ peerId, peerName: this.peers.get(remote)?.name ?? 'A device', code: link.code });
@@ -598,10 +640,20 @@ export class WebEngine {
 
   private offered(link: Link, msg: Extract<Ctl, { t: 'offer' }>) {
     const remote = link.remoteId;
-    if (typeof msg.tid !== 'string' || !/^w-[0-9a-f]{12}$/.test(msg.tid) || this.ins.has(msg.tid)) return;
+    if (typeof msg.tid !== 'string' || !/^w-[0-9a-f]{12}$/.test(msg.tid) || this.items.some((i) => i.id === msg.tid)) return;
     const kind = (['file', 'files', 'folder', 'text'] as const).includes(msg.kind) ? msg.kind : 'files';
     const trusted = this.isTrusted(remote);
-    if (this.settings.visibility === 'trusted' && !trusted) return link.send({ t: 'answer', tid: msg.tid, accept: false });
+    const no = () => link.send({ t: 'answer', tid: msg.tid, accept: false });
+    if (this.settings.visibility === 'trusted' && !trusted) return no();
+    const waiting = [...this.ins.values()].filter((i) => i.link === link && i.item.status === 'waiting').length;
+    if (waiting >= MAX_WAITING) return no();
+    const count = Number(msg.count);
+    const total = Number(msg.total);
+    if (kind !== 'text') {
+      // What the user accepts is what may arrive: checked file by file.
+      const okCount = Number.isSafeInteger(count) && count >= 1 && count <= 1_000_000 && (kind !== 'file' || count === 1);
+      if (!okCount || !Number.isSafeInteger(total) || total < 0 || typeof msg.name !== 'string' || !msg.name) return no();
+    }
     this.pairing = this.pairing.filter((p) => p.peerId !== WEB + remote);
     const text = kind === 'text' ? String(msg.text ?? '').slice(0, MAX_TEXT) : null;
     const peer = this.peers.get(remote);
@@ -609,12 +661,12 @@ export class WebEngine {
       id: msg.tid,
       dir: 'in',
       kind,
-      name: kind === 'text' ? (text ?? '').slice(0, 200) : String(msg.name).slice(0, 200),
-      count: Math.max(0, Math.floor(Number(msg.count) || 0)),
+      name: kind === 'text' ? (text ?? '').slice(0, 200) : cleanLabel(msg.name, 200) || 'Files',
+      count: kind === 'text' ? 0 : count,
       text,
       peerId: WEB + remote,
       peerName: peer?.name ?? 'A device',
-      totalBytes: kind === 'text' ? 0 : Math.max(0, Number(msg.total) || 0),
+      totalBytes: kind === 'text' ? 0 : total,
       doneBytes: 0,
       resumedBytes: 0,
       speed: 0,
@@ -629,7 +681,18 @@ export class WebEngine {
       confirm: false,
     };
     this.items.unshift(item);
-    this.ins.set(item.id, { item, link, saved: [], left: 0, chain: Promise.resolve(), received: 0, limit: item.totalBytes });
+    this.ins.set(item.id, {
+      item,
+      link,
+      saved: [],
+      left: 0,
+      chain: Promise.resolve(),
+      received: 0,
+      written: 0,
+      limit: item.totalBytes,
+      files: 0,
+      offerName: kind === 'text' ? '' : msg.name,
+    });
     this.emit();
     if (trusted && this.settings.autoAccept) this.respond(item.id, true, false);
   }
@@ -647,7 +710,7 @@ export class WebEngine {
     inc.link.send({ t: 'answer', tid: id, accept });
     if (!accept) return this.setStatus(inc.item, 'declined');
     if (inc.item.kind === 'text') return this.setStatus(inc.item, 'done');
-    inc.inbox = newInbox(id);
+    inc.inbox = newInbox(id, inc.item.totalBytes);
     this.setStatus(inc.item, 'active');
   }
 
@@ -665,7 +728,7 @@ export class WebEngine {
       this.emit();
     };
     const queue = (job: () => Promise<void>) => {
-      inc.chain = inc.chain.then(job).catch((e) => bad(e instanceof Error ? e.message : 'Could not save the file'));
+      inc.chain = inc.chain.then(job).catch((e) => bad(e instanceof Error ? e.message : typeof e === 'string' && e ? e : 'Could not save the file'));
     };
     ch.onmessage = (e) => {
       if (item.status !== 'active' && item.status !== 'paused') return;
@@ -682,6 +745,10 @@ export class WebEngine {
           if (!safePath(path) || !Number.isSafeInteger(size) || size < 0) return bad('The sender sent a bad file name');
           if (inc.left !== 0) return bad('The sender sent too little of a file');
           if (inc.received + size > inc.limit) return bad('The sender sent more than it offered');
+          if (++inc.files > item.count) return bad('The sender sent more files than it offered');
+          const top = path.split('/')[0];
+          if (item.kind === 'file' && path !== inc.offerName) return bad('The sender sent a different file than it offered');
+          if (item.kind === 'folder' && (top !== inc.offerName || !path.includes('/'))) return bad('The sender sent a file outside the folder it offered');
           inc.left = size;
           queue(async () => {
             if (inc.sink) inc.saved.push(await inc.sink.close());
@@ -707,8 +774,11 @@ export class WebEngine {
       inc.left -= data.length;
       inc.received += data.length;
       item.doneBytes = inc.received;
+      // A sender that ignores the acknowledgements would fill memory.
+      if (inc.received - inc.written > WINDOW + 8 * 1024 * 1024) return bad('The sender did not wait for this device');
       queue(async () => {
         await inc.sink!.write(data);
+        inc.written += data.length;
       });
       if (inc.received - lastAck >= ACK_EVERY) {
         lastAck = inc.received;

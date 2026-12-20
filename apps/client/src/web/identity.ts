@@ -51,10 +51,11 @@ export async function loadIdentity(): Promise<Identity> {
   return { id: idOf(spki), spki, key: pair.privateKey };
 }
 
-/** What both ends sign: the two DTLS fingerprints in a fixed order, so the
- *  proof only works on this one connection. */
-export const proofText = (fingerprints: string[], signer: string) =>
-  enc.encode(`onedrop-web-proof-v1\n${[...fingerprints].sort().join('\n')}\n${signer}`);
+/** What each end signs: the two DTLS fingerprints in a fixed order, so the
+ *  proof only works on this one connection, and who signs it for whom, so
+ *  it cannot be sent back to its signer. */
+export const proofText = (fingerprints: string[], signer: string, verifier: string) =>
+  enc.encode(`onedrop-web-proof-v2\n${[...fingerprints].sort().join('\n')}\n${signer}\n${verifier}`);
 
 export async function sign(me: Identity, data: Uint8Array<ArrayBuffer>): Promise<string> {
   return b64(new Uint8Array(await crypto.subtle.sign(SIGN, me.key, data)));

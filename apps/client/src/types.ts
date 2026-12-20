@@ -108,6 +108,17 @@ export interface Snapshot {
   pairing: Pairing[];
   /** What another app shared with One Drop, waiting for a device. */
   shared: Shared | null;
+  /** The last onedrop:// link the system opened the app with. */
+  openedLink?: OpenedLink | null;
+}
+
+/** What came of an onedrop:// link (from the camera app, say). */
+export interface OpenedLink {
+  /** Changes with every link. */
+  id: number;
+  /** The device it points to, now on the list. */
+  peerId: string | null;
+  error: string | null;
 }
 
 /** Something another app shared with One Drop. */

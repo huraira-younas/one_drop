@@ -31,6 +31,7 @@ Note: QUIC (like TCP) already retransmits lost packets. Our job is **application
 - A hash check (BLAKE3) for every chunk and every whole file.
 - History of what was sent and received. A choice of save folder.
 - Desktop: a tray / menu bar app that runs in the background, with notifications.
+- Desktop: **Quick Drop**, a panel under the menu bar or tray icon. Its page (`panel.html`) runs no engine: the main window's page sends it each snapshot (browsers included) over Tauri events (`panel-hello`, `panel-state`) and runs what it asks for (`panel-ask`, `panel-answer`). Files dropped on it are allowed through the same `WindowEvent::DragDrop` list as the main window. If the main page stays silent, it uses the app's own `state` events.
 - Mobile: progress in a notification during transfers (Android foreground service).
 - Manual connect by QR code or address when discovery fails.
 
@@ -58,7 +59,7 @@ Note: QUIC (like TCP) already retransmits lost packets. Our job is **application
        └─────────┬──────────┘                                  └──────────┬──────────┘
 ┌────────────────▼────────────────────┐                                   │ engine in TypeScript
 │ onedrop-core (Rust library)          │                                   │ (src/web)
-│  • Discovery (mDNS, UDP multicast)   │                                   │
+│  • Discovery (mDNS, LAN beacon)      │                                   │
 │  • Transport (QUIC + WebRTC bridge)  │◄────────── Nostr relays ─────────►│
 │  • Transfer engine (chunks, resume)  │       (encrypted: only "who is
 │  • Identity and crypto               │        where" + SDP/ICE, no file data)
@@ -79,7 +80,7 @@ Note: QUIC (like TCP) already retransmits lost packets. Our job is **application
 
 | Who ↔ who | Discovery | Data path | Internet needed? |
 |---|---|---|---|
-| App ↔ app (desktop/mobile) | mDNS/Bonjour/NSD + UDP multicast (+ subnet scan) | **Direct QUIC** (fastest) | No |
+| App ↔ app (desktop/mobile) | mDNS/Bonjour/NSD + LAN beacon (broadcast + subnet sweep) | **Direct QUIC** (fastest) | No |
 | Browser ↔ browser | Nostr relays (same public IP = same room, or a room code) | WebRTC DataChannel (direct on the LAN) | Only to find each other |
 | Browser ↔ app | Nostr relays (the app's web view joins the same rooms) | WebRTC DataChannel | Only to find each other |
 
@@ -91,10 +92,10 @@ Discovery has layers. If one fails, the next one is tried:
 1. **mDNS / DNS-SD:** service `_onedrop._udp`. The TXT record carries the device id, name, device kind, protocol version, port and certificate fingerprint.
    - Desktop uses the Rust `mdns-sd` crate.
    - **Android** needs a `WifiManager.MulticastLock`; without it Android drops multicast packets. (Done: the app holds the lock while it runs.) A native `NsdManager` bridge is the fallback if `mdns-sd` is not enough on some phones.
-   - **iOS** needs `NSBonjourServices` and `NSLocalNetworkUsageDescription` in Info.plist (done). On real iPhones, raw multicast sockets need Apple's `com.apple.developer.networking.multicast` entitlement; otherwise discovery must go through a native `NWBrowser`/Bonjour bridge. The simulator does not enforce this.
-2. **UDP multicast announce** (own group and port), because some routers break mDNS. On iOS this also needs the multicast entitlement. **Request it early**; Apple's approval takes time. Until then, iOS relies on Bonjour. *(Planned.)*
-3. **Subnet scan fallback:** probe our port across the /24 range when multicast is blocked. *(Planned.)*
-4. **QR code:** the QR holds `ip:port` and the fingerprint. Scanning it connects directly, with MITM protection. Scanning with a phone camera is the easiest path. Phones scan it in **Connect a device** (the barcode-scanner plugin; on Android it uses Google Play services).
+   - **iOS** needs `NSBonjourServices` and `NSLocalNetworkUsageDescription` in Info.plist (done). On real iPhones, raw multicast sockets need Apple's `com.apple.developer.networking.multicast` entitlement, so the iOS app does not use `mdns-sd`: `crates/onedrop-core/src/bonjour.rs` advertises and browses through the system's DNS-SD service (`DNSServiceRegister` / `Browse` / `Resolve` / `GetAddrInfo` in libSystem), which publishes the same `_onedrop._udp` records. (Done; on macOS it is used when `ONEDROP_BONJOUR` is set, and an ignored test checks that both sides see each other.)
+2. **LAN beacon** on UDP port 47821, because some routers break mDNS: devices ask "who is here?" by broadcast on each local network and visible devices answer by unicast (`crates/onedrop-core/src/beacon.rs`, format in `PROTOCOL.md` §3.2). Answers are never larger than the question, rate limited for each asker, and only for askers on the device's own networks; only answers from the beacon port on those networks are believed. iPhones skip the broadcast (it needs Apple's multicast entitlement) and rely on the sweep below. *(Done.)*
+3. **Subnet sweep:** the same question by unicast to every address of the local /24, at start, after 10 s and every minute, for networks that drop broadcast too. *(Done.)*
+4. **QR code:** the QR holds `ip:port` and the fingerprint. Scanning it connects directly, with MITM protection. Scanning with a phone camera is the easiest path. Phones scan it in **Connect a device** (the barcode-scanner plugin; on Android it uses Google Play services), or with the system camera: the QR is an `onedrop://ip:port?fp=…` link, which the deep-link plugin hands to the app on every platform. Because any page or app can open such a link, a link adds the device without counting as a check. (Done.)
 5. **Manual address** as the last resort. *(Done.)*
 
 Online/offline: a heartbeat every 2–5 s. A device that is silent for 15 s leaves the list.
@@ -168,7 +169,7 @@ If public Wi‑Fi uses "AP isolation" (devices cannot reach each other), the UI 
 ## 6. Signaling (for the website and browser ↔ app)
 
 - Planned as an `axum` WebSocket server; built instead on **public Nostr relays**, so the website is only static files and there is no server to run.
-- Rooms: an automatic room per public IP (found with STUN), or a room per random code. The relays see a topic hash and AES-GCM ciphertext.
+- Rooms: an automatic room per public IP (found with STUN), or a room per random code. The relays see a topic hash and AES-GCM ciphertext; a network room's key comes from the public IP, so it is only as private as the network itself (see [WEBSITE.md](WEBSITE.md#privacy)).
 - **File data never touches a relay.**
 - The website (static React build) is served by GitHub Pages, built by `.github/workflows/pages.yml`.
 - No TURN relay, because the product is about "the same network". STUN only for public candidates.
@@ -254,8 +255,8 @@ one_drop/
   - [x] Benchmark on one Mac (loopback, release build): 1 GB at about 150 MB/s, memory about 150 MB (4 streams). On macOS the limit is one system call per UDP packet.
   - [x] `onedrop-core` builds for Android (`aarch64-linux-android`) and iOS (`aarch64-apple-ios`).
   - [ ] Two separate machines (Mac ↔ Windows) on real Wi‑Fi, a 10 GB file, Wi‑Fi turned off and on mid-transfer.
-  - [ ] Packet-loss test with `tc netem` on Linux.
-  - [ ] UDP multicast announce and subnet scan fallback (only mDNS today).
+  - [x] Packet-loss test with `tc netem` on Linux (`scripts/chaos.sh`, run by CI on every push).
+  - [x] LAN beacon (broadcast and /24 unicast sweep) beside mDNS.
   - [ ] Request the iOS multicast entitlement from Apple.
 - **Phase 1: app MVP (5 platforms)**
   - [x] Tauri app on macOS, with the Radar UI in light and dark themes.
@@ -264,6 +265,7 @@ one_drop/
   - [x] macOS Local Network permission check with a banner.
   - [x] Windows and Linux builds (built and released by CI; not yet tried on real machines).
   - [x] Desktop tray / menu bar, notifications, keep-awake (`caffeinate` on macOS, `SetThreadExecutionState` on Windows, `systemd-inhibit` on Linux).
+  - [x] Quick Drop panel from the menu bar or tray icon, on the system's frosted material (macOS, Windows).
   - [x] QR connect from phones.
   - [x] Android file access (`content://`) and Downloads.
   - [x] Android foreground service and share target.
@@ -277,7 +279,9 @@ one_drop/
   - Signing/notarization, store releases, auto-update.
   - TCP fallback, chaos tests, crash reporting, i18n.
 - **Phase 4: OS integration**
-  - Share sheet/extension, Windows context menu, clipboard sync, several receivers.
+  - [x] Several receivers: one pick, the same send started to each picked device (apps through Rust, browsers through the browser engine, which reads the app's picked files through `web_sources` / `web_read`).
+  - [x] Windows Explorer menu ("Send with One Drop", per user, removed by the NSIS uninstaller), Open With and the Dock on a Mac (`CFBundleDocumentTypes`, rank Alternate), and paths on the command line. Explorer starts One Drop once per item; the running copy gathers paths that arrive within 1.5 s into one share.
+  - iOS share extension, clipboard sync.
 
 ---
 

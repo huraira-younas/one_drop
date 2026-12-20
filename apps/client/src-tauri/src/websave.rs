@@ -3,7 +3,7 @@
 //! pieces; `onedrop_core::webinbox` writes them into the save folder with
 //! the same rules as files from another app.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -44,9 +44,13 @@ fn msg(err: impl std::fmt::Display) -> String {
 pub async fn web_save_begin(
     engine: State<'_, Arc<Engine>>,
     saves: State<'_, WebSaves>,
+    total: u64,
 ) -> Res<u32> {
     let dir = engine.current_save_dir();
-    let inbox = WebInbox::new(&dir).map_err(msg)?;
+    let inbox = tauri::async_runtime::spawn_blocking(move || WebInbox::new(&dir, total))
+        .await
+        .map_err(msg)?
+        .map_err(msg)?;
     let mut s = lock(&saves);
     if s.inboxes.len() >= MAX_OPEN {
         return Err("Too many transfers from browsers at once".into());
@@ -165,4 +169,154 @@ pub async fn web_open(app: AppHandle, saves: State<'_, WebSaves>, path: String) 
 pub async fn web_reveal(app: AppHandle, saves: State<'_, WebSaves>, path: String) -> Res<()> {
     let path = finished(&saves, &path)?;
     app.opener().reveal_item_in_dir(path).map_err(msg)
+}
+
+// ---- sending to browsers ------------------------------------------------------
+
+/// Files the app sends to browsers. The browser engine in the web view
+/// streams them over WebRTC and reads them here, piece by piece, by handle;
+/// only files listed through [`web_sources`] can be read.
+///
+/// Only paths the user chose can be listed, or sent by path at all: picked
+/// in the system picker, dropped on the window, or shared with One Drop.
+/// The web view cannot name any other file, so a script that went wrong in
+/// it could not read or send the rest of the disk.
+#[derive(Default)]
+pub struct WebSources(Mutex<Sources>);
+
+#[derive(Default)]
+struct Sources {
+    next: u32,
+    files: HashMap<u32, (PathBuf, u64)>,
+    /// Paths the user chose, as the UI was given them, oldest first.
+    chosen: HashSet<String>,
+    chosen_order: VecDeque<String>,
+}
+
+/// Chosen paths remembered; older ones must be chosen again.
+const MAX_CHOSEN: usize = 20_000;
+
+impl WebSources {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Sources> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Records paths the user chose, so the UI may send them.
+    pub fn choose(&self, paths: impl IntoIterator<Item = String>) {
+        let mut s = self.lock();
+        for path in paths {
+            if s.chosen.insert(path.clone()) {
+                s.chosen_order.push_back(path);
+            }
+        }
+        while s.chosen_order.len() > MAX_CHOSEN {
+            if let Some(old) = s.chosen_order.pop_front() {
+                s.chosen.remove(&old);
+            }
+        }
+    }
+
+    /// Fails unless the user chose every one of `paths`.
+    pub fn check_chosen(&self, paths: &[String]) -> Res<()> {
+        let s = self.lock();
+        if paths.iter().all(|p| s.chosen.contains(p)) {
+            Ok(())
+        } else {
+            Err(
+                "One Drop sends only files you picked, dropped or shared. Choose them again."
+                    .into(),
+            )
+        }
+    }
+}
+
+/// Plenty for many sends of large folders in one run of the app.
+const MAX_SOURCES: usize = 1_000_000;
+/// The browser engine reads 1 MB at a time.
+const MAX_READ: u32 = 4 << 20;
+
+/// One file to send to a browser.
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebSource {
+    pub handle: u32,
+    /// Its path in the transfer, such as `Photos/2026/a.jpg`.
+    pub rel_path: String,
+    pub size: u64,
+}
+
+/// Lists the files `paths` hold (folders are walked) for a send to a
+/// browser, the same way a send to an app lists them.
+#[tauri::command]
+pub async fn web_sources(
+    sources: State<'_, WebSources>,
+    paths: Vec<String>,
+) -> Res<Vec<WebSource>> {
+    sources.check_chosen(&paths)?;
+    let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
+    let listed =
+        tauri::async_runtime::spawn_blocking(move || onedrop_core::send::list_files(&paths))
+            .await
+            .map_err(msg)?
+            .map_err(msg)?;
+    let mut s = sources.0.lock().unwrap_or_else(|e| e.into_inner());
+    if s.files.len() + listed.len() > MAX_SOURCES {
+        return Err("Too many files for one run of One Drop. Restart it, then send again.".into());
+    }
+    Ok(listed
+        .into_iter()
+        .map(|f| {
+            s.next = s.next.wrapping_add(1);
+            let handle = s.next;
+            s.files.insert(handle, (f.path, f.size));
+            WebSource {
+                handle,
+                rel_path: f.rel_path,
+                size: f.size,
+            }
+        })
+        .collect())
+}
+
+/// Reads `len` bytes at `offset` of a listed file, as raw bytes.
+#[tauri::command]
+pub async fn web_read(
+    sources: State<'_, WebSources>,
+    handle: u32,
+    offset: u64,
+    len: u32,
+) -> Res<tauri::ipc::Response> {
+    let (path, size) = sources
+        .0
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .files
+        .get(&handle)
+        .cloned()
+        .ok_or("That file is no longer being sent")?;
+    let len = len.min(MAX_READ) as u64;
+    let end = offset.saturating_add(len).min(size);
+    let want = end.saturating_sub(offset) as usize;
+    let data = tauri::async_runtime::spawn_blocking(move || -> std::io::Result<Vec<u8>> {
+        use std::io::{Read, Seek, SeekFrom};
+        let mut file = std::fs::File::open(&path)?;
+        file.seek(SeekFrom::Start(offset))?;
+        let mut buf = vec![0; want];
+        file.read_exact(&mut buf)?;
+        Ok(buf)
+    })
+    .await
+    .map_err(msg)?
+    .map_err(|e| format!("Could not read the file: {e}"))?;
+    Ok(tauri::ipc::Response::new(data))
+}
+
+/// Forgets files whose send ended.
+#[tauri::command]
+pub async fn web_sources_done(sources: State<'_, WebSources>, handles: Vec<u32>) -> Res<()> {
+    let mut s = sources.0.lock().unwrap_or_else(|e| e.into_inner());
+    for h in handles {
+        s.files.remove(&h);
+    }
+    Ok(())
 }

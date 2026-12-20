@@ -15,7 +15,7 @@ The code lives in `crates/onedrop-proto`: types, encoding and pure logic only, w
 | QUIC ALPN | `onedrop/1` |
 | QUIC port (UDP) | `47820` (if busy, any free port; discovery carries the real port) |
 | mDNS service | `_onedrop._udp.local.` |
-| Multicast announce | `239.255.77.77:47821` (IPv4) |
+| LAN beacon (UDP) | port `47821`, broadcast and unicast (IPv4) |
 | Default chunk size | 4 MiB (`1 << 22`) |
 | Allowed chunk size | 64 KiB to 16 MiB, a power of two |
 | Max control frame | 16 MiB (so a folder with thousands of files fits in one `Offer`) |
@@ -67,32 +67,36 @@ code   = u64_be(h[0..8]) % 1_000_000   → 6 digits, zero-padded, "123 456"
 
 The port comes from the SRV record.
 
-### 3.2 UDP multicast announce
+### 3.2 LAN beacon
 
-*Planned: the packet format exists in `onedrop-proto`, but the engine does not send it yet.*
+For networks where mDNS does not get through (access points that drop multicast, PCs whose mDNS stack is blocked). Code: `crates/onedrop-core/src/beacon.rs`.
 
-When mDNS does not work, this packet is sent to `239.255.77.77:47821`:
+Every packet is `"ODRP" (4-byte magic) | version: u8 = 2 | postcard(Beacon)`:
 
 ```
-"ODRP" (4-byte magic) | version: u8 | postcard(Announce)
+enum Beacon {
+    Query,              // "who is here?", padded with zeros to 512 bytes
+    Here(Announce),     // the answer, sent back to the asker only
+    Bye(DeviceId),      // "I am leaving", sent to recent askers
+}
 
 Announce {
     device: DeviceInfo,
     port: u16,             // QUIC port
     fingerprint: [u8; 32],
-    want_reply: bool,      // true = "whoever hears this, send me a unicast reply"
+    trusted_only: bool,    // same meaning as the mDNS `vis` key
 }
 ```
 
-- The app sends it with `want_reply = true` at startup, then as a heartbeat every 5 s (`want_reply = false`).
-- A device that hears `want_reply = true` sends a unicast reply to the sender's IP on port 47821.
-- A device that sends nothing for 15 s is removed from the list.
+- **Answering:** a visible device listens on UDP port `47821` and answers each query with `Here`. A hidden device does not answer. It answers only queries that are at least 512 bytes long (an answer is always shorter, so nobody can use it to make traffic larger), only askers on one of its own IPv4 networks (or itself), at most 4 answers a second to each asker (bursts of 8) and 50 a second in all. When it hides or quits, it sends `Bye` to whoever asked in the last 30 s.
+- **Asking:** a browsing device sends `Query` from a port of its own:
+  - every 5 s by broadcast on each of its private IPv4 networks that are up (up to 4, the one with the default route first, so adapters for VMs or WSL do not crowd out the Wi‑Fi; not on iPhones, where broadcast needs Apple's multicast entitlement) and by unicast to port `47821` of every address the devices it found answered from,
+  - at start, after 10 s, then every 60 s by unicast to every other address of its /24 (of its own network if that is smaller), for networks that drop broadcast too.
+- **Using answers:** only answers from port `47821` of an address on one of the asker's own networks count. The device's address is where the answer came from, with the announced port. `device.id` must match the fingerprint, and once a device is known, an answer for it with another fingerprint is ignored (the id is made from the fingerprint, so it never changes). A device can answer from several addresses (two networks); each address is dropped on its own after 16 s without an answer from it, a `Bye` removes only the address it came from, and the device is removed when it has none left. So a forged answer can add a wrong address, but cannot remove the right one. Devices found by mDNS and by the beacon are merged by id; a device is removed only when neither sees it. If mDNS cannot start, the beacon still runs, and the other way round.
 
-### 3.3 Subnet scan fallback
+### 3.3 Manual fallback
 
-*Planned.*
-
-If multicast is blocked, try a QUIC handshake with every IP in the local /24 subnet (at most 32 in parallel, 300 ms timeout).
+When neither mDNS nor the beacon gets through, connect by address (`ip:port` plus the fingerprint), or scan the QR code below.
 
 ### 3.4 QR code
 

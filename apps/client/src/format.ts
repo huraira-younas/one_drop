@@ -114,3 +114,21 @@ export function statusLine(item: Item): string {
       return item.error ?? 'Cancelled';
   }
 }
+
+/** "Quiet Owl", "Quiet Owl and Red Panda", "A, B and C", or "4 devices". */
+export function names(peers: { name: string }[]): string {
+  const n = peers.map((p) => p.name);
+  if (n.length > 3) return `${n.length} devices`;
+  if (n.length <= 1) return n[0] ?? '';
+  return `${n.slice(0, -1).join(', ')} and ${n[n.length - 1]}`;
+}
+
+/** What to tell the user after sending to one or more devices. */
+export function sentLine(results: { peerId: string; error?: string }[], peers: Peer[], verb = 'Sending to'): string {
+  const name = (id: string) => peers.find((p) => p.id === id)?.name ?? 'a device';
+  const ok = results.filter((r) => !r.error).map((r) => ({ name: name(r.peerId) }));
+  const failed = results.filter((r) => r.error);
+  const line = `${verb} ${names(ok)}`;
+  if (!failed.length) return line;
+  return `${line}. ${name(failed[0].peerId)}: ${failed[0].error}${failed.length > 1 ? ` (and ${failed.length - 1} more)` : ''}`;
+}

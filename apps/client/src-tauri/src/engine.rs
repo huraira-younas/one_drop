@@ -32,8 +32,8 @@ use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::{Notify, oneshot};
 
 use crate::model::{
-    Appearance, Dir, Item, Kind, Me, NetworkView, PairingView, PeerView, Settings, SettingsView,
-    SharedView, Snapshot, Status, TrustedDevice, Visibility,
+    Appearance, Dir, Item, Kind, Me, NetworkView, OpenedLink, PairingView, PeerView, Settings,
+    SettingsView, SharedView, Snapshot, Status, TrustedDevice, Visibility,
 };
 use crate::store;
 
@@ -48,6 +48,12 @@ const MAX_PEERS: usize = 64;
 /// Received or sent texts whose full text stays in the history.
 const TEXTS_KEPT: usize = 100;
 const MAX_PEER_ADDRS: usize = 6;
+/// Paths opened with One Drop within this long of each other join one share.
+#[cfg(desktop)]
+const JOIN_SHARES: Duration = Duration::from_millis(1500);
+/// Most paths in one share opened with One Drop.
+#[cfg(desktop)]
+const MAX_OPENED_PATHS: usize = 10_000;
 /// Items kept in memory and history; older finished ones are dropped.
 const MAX_ITEMS: usize = 500;
 /// Devices remembered as checked by code.
@@ -106,6 +112,11 @@ struct State {
     /// device, with a number that changes when another share replaces it.
     shared: Option<(u32, Outgoing)>,
     shares: u32,
+    /// When paths were last opened with One Drop, so paths that come one
+    /// launch at a time (Explorer starts One Drop once per item) join one
+    /// share.
+    shared_at: Option<Instant>,
+    opened_link: Option<OpenedLink>,
 }
 
 struct Pairing {
@@ -164,6 +175,9 @@ pub enum Outgoing {
     Open(Vec<OpenFile>),
     Text(String),
 }
+
+/// A device and the transfer started for it, or why none started.
+pub type SendStart = (String, Result<String>);
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -443,6 +457,17 @@ impl Engine {
                         }
                     }
                 }
+                // A device's fingerprint never changes (its id is made from
+                // it), so a record that names a listed device with another
+                // fingerprint is forged: keep the one already listed. Sends
+                // pin the fingerprint, so a forged one could only make them
+                // fail.
+                if let Some(known) = st.peers.get(&id).and_then(|p| p.fingerprint)
+                    && known != found.fingerprint
+                {
+                    tracing::warn!("ignoring a record for {id} with another fingerprint");
+                    return;
+                }
                 // A device we first reached by address is now discovered.
                 st.peers
                     .retain(|_, p| !(p.manual && p.info.id == found.device.id));
@@ -677,6 +702,7 @@ impl Engine {
                 })
                 .collect(),
             shared: st.shared.as_ref().map(|(id, what)| shared_view(*id, what)),
+            opened_link: st.opened_link.clone(),
         };
         // Full texts stay here; the UI shows the preview and copies through
         // a command, so a few long texts cannot slow every refresh.
@@ -1600,13 +1626,63 @@ impl Engine {
         self.update(|st| {
             st.shares = st.shares.wrapping_add(1);
             st.shared = Some((st.shares, what));
+            st.shared_at = None;
         });
         self.ask_attention();
     }
 
-    /// Sends what was shared to a device: the share the user looked at,
-    /// not one that replaced it a moment ago.
-    pub fn send_shared(self: &Arc<Self>, peer_id: &str, id: u32) -> Result<String> {
+    /// Files and folders opened with One Drop on a computer: Open With or
+    /// the Dock on a Mac, the Explorer menu on Windows, or the command line.
+    /// Paths that arrive within a moment of the last ones join their share.
+    #[cfg(desktop)]
+    pub fn share_paths(&self, paths: Vec<PathBuf>) {
+        if paths.is_empty() {
+            return;
+        }
+        self.update(|st| {
+            let now = Instant::now();
+            let joins = st
+                .shared_at
+                .is_some_and(|at| now.duration_since(at) < JOIN_SHARES);
+            st.shares = st.shares.wrapping_add(1);
+            match &mut st.shared {
+                Some((id, Outgoing::Paths(old))) if joins => {
+                    for path in paths {
+                        if !old.contains(&path) && old.len() < MAX_OPENED_PATHS {
+                            old.push(path);
+                        }
+                    }
+                    *id = st.shares;
+                }
+                _ => {
+                    let mut paths = paths;
+                    paths.dedup();
+                    paths.truncate(MAX_OPENED_PATHS);
+                    st.shared = Some((st.shares, Outgoing::Paths(paths)));
+                }
+            }
+            st.shared_at = Some(now);
+        });
+        self.ask_attention();
+    }
+
+    /// Starts the same send to each device; one that cannot start does not
+    /// stop the others.
+    pub fn send_to_each(self: &Arc<Self>, peer_ids: &[String], what: &Outgoing) -> Vec<SendStart> {
+        peer_ids
+            .iter()
+            .map(|peer| (peer.clone(), self.send_to(peer, what.clone())))
+            .collect()
+    }
+
+    /// Sends what was shared to each device: the share the user looked at,
+    /// not one that replaced it a moment ago. Also returns the share, which
+    /// the UI sends on to browsers.
+    pub fn send_shared(
+        self: &Arc<Self>,
+        peer_ids: &[String],
+        id: u32,
+    ) -> Result<(Vec<SendStart>, Outgoing)> {
         let what = self.update(|st| match &st.shared {
             Some((now, what)) if *now == id => Ok(what.clone()),
             Some(_) => Err(anyhow!(
@@ -1614,14 +1690,19 @@ impl Engine {
             )),
             None => Err(anyhow!("Nothing is waiting to be sent")),
         })?;
-        // Kept until the send starts, so a failure leaves it to try again.
-        let sent = self.send_to(peer_id, what)?;
-        self.update(|st| {
-            if st.shared.as_ref().is_some_and(|(now, _)| *now == id) {
-                st.shared = None;
-            }
-        });
-        Ok(sent)
+        let results = self.send_to_each(peer_ids, &what);
+        // Kept while nothing started, so a failure leaves it to try again.
+        // With no app picked it goes to browsers, which cannot take files a
+        // phone opened (they have no path): those stay too.
+        let to_browsers = peer_ids.is_empty() && !matches!(what, Outgoing::Open(_));
+        if to_browsers || results.iter().any(|(_, r)| r.is_ok()) {
+            self.update(|st| {
+                if st.shared.as_ref().is_some_and(|(now, _)| *now == id) {
+                    st.shared = None;
+                }
+            });
+        }
+        Ok((results, what))
     }
 
     pub fn drop_shared(&self) {
@@ -1732,12 +1813,18 @@ impl Engine {
     /// Matches the native window frame to the chosen theme.
     pub fn apply_theme(&self) {
         #[cfg(desktop)]
+        let theme = match self.st().settings.appearance {
+            Appearance::System => None,
+            Appearance::Light => Some(tauri::Theme::Light),
+            Appearance::Dark => Some(tauri::Theme::Dark),
+        };
+        // Quick Drop's frosted material follows the window's theme.
+        #[cfg(desktop)]
+        if let Some(panel) = self.app.get_webview_window(crate::panel::LABEL) {
+            let _ = panel.set_theme(theme);
+        }
+        #[cfg(desktop)]
         if let Some(window) = self.app.get_webview_window("main") {
-            let theme = match self.st().settings.appearance {
-                Appearance::System => None,
-                Appearance::Light => Some(tauri::Theme::Light),
-                Appearance::Dark => Some(tauri::Theme::Dark),
-            };
             let _ = window.set_theme(theme);
             // What shows before the page paints: the app's own background,
             // never a white flash in dark mode.
@@ -1785,6 +1872,48 @@ impl Engine {
     /// Adds a device by `ip`, `ip:port` or a `onedrop://` link; returns its
     /// peer id.
     pub fn add_address(&self, text: &str) -> Result<String> {
+        self.add_address_as(text, true)
+    }
+
+    /// Handles an `onedrop://` link the system opened One Drop with, for
+    /// example from the camera app reading another device's QR code. Any
+    /// app or web page can open such a link, so it only adds the device:
+    /// the code is still compared before the first send, and the link must
+    /// point into this network.
+    pub fn open_link(&self, url: &str) {
+        let result = (|| {
+            let rest = url
+                .trim()
+                .strip_prefix("onedrop://")
+                .ok_or_else(|| anyhow!("That link is not from One Drop"))?;
+            let host = rest.split(['?', '/']).next().unwrap_or_default();
+            let ip = host
+                .parse::<SocketAddr>()
+                .map(|a| a.ip())
+                .or_else(|_| host.parse::<IpAddr>())
+                .map_err(|_| anyhow!("That link has no device address"))?;
+            if !is_local(ip) {
+                bail!("That link points outside this network");
+            }
+            self.add_address_as(url, false)
+        })();
+        if let Err(err) = &result {
+            tracing::warn!("opening {url:?}: {err:#}");
+        }
+        self.update(|st| {
+            let id = st.opened_link.as_ref().map_or(1, |o| o.id.wrapping_add(1));
+            let (peer_id, error) = match result {
+                Ok(peer) => (Some(peer), None),
+                Err(err) => (None, Some(err.to_string())),
+            };
+            st.opened_link = Some(OpenedLink { id, peer_id, error });
+        });
+    }
+
+    /// `checked`: the text came from the user (typed, or read off the other
+    /// screen by the in-app scanner), so a fingerprint in it checks the
+    /// device. Links opened by the system do not.
+    fn add_address_as(&self, text: &str, checked: bool) -> Result<String> {
         let text = text.trim();
         let (addr_text, fingerprint) = match text.strip_prefix("onedrop://") {
             Some(rest) => {
@@ -1845,7 +1974,7 @@ impl Engine {
         });
         // A fingerprint read off the other screen (the QR link) checks the
         // device as well as comparing codes does.
-        if fingerprint.is_some() {
+        if fingerprint.is_some() && checked {
             self.mark_verified(id.clone());
         }
         Ok(id)

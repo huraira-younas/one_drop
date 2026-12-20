@@ -278,5 +278,7 @@ jobs:
           else
             flags=()
             if [[ "$TAG" == *-* ]]; then flags+=(--prerelease); fi
-            gh release create "$TAG" dist/* --title "One Drop ${TAG#v}" --generate-notes --verify-tag "${flags[@]}"
+            # The install steps go above the generated list of changes.
+            gh release create "$TAG" dist/* --title "One Drop ${TAG#v}" \
+              --notes-file .github/release-notes.md --generate-notes --verify-tag "${flags[@]}"
           fi

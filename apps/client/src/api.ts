@@ -11,7 +11,7 @@
 import type { Appearance, PairInfo, Snapshot, UpdateInfo, UpdateProgress, Visibility } from './types';
 import { createMock } from './mock';
 import { cleanCode } from './web/lobby';
-import { filesFromDrop, isWebId, pickFiles, SITE, WebEngine, type PickedFile } from './web/engine';
+import { filesFromDrop, isWebId, pickFiles, SITE, WebEngine, type FileSource, type PickedFile } from './web/engine';
 
 export const inTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
@@ -36,8 +36,10 @@ function attachWeb(rust: Snapshot) {
   const renamed = web?.app?.name !== side.name;
   if (!web) web = new WebEngine(side);
   else web.app = side;
+  // The app's settings rule browsers too.
+  if (web.settings.autoAccept !== rust.settings.autoAccept) web.setSetting('autoAccept', rust.settings.autoAccept);
   if (web.settings.visibility !== rust.settings.visibility) web.setSetting('visibility', rust.settings.visibility);
-  else if (renamed) web.setSetting('name', side.name);
+  if (renamed) web.setSetting('name', side.name);
   web.hideApps = new Set(rust.peers.map((p) => p.id));
 }
 
@@ -65,15 +67,6 @@ function webCall(cmd: string, a: Record<string, any>): unknown {
   switch (cmd) {
     case 'get_state':
       return current();
-    case 'pick_and_send':
-      return pickFiles(!!a.folder).then((files) => (files ? w.sendFiles(a.peerId, files, !!a.folder) : null));
-    case 'send_files':
-      return w.sendFiles(a.peerId, a.files as PickedFile[]);
-    case 'send_paths':
-    case 'send_shared':
-      throw 'A browser can only get files you pick here. Use Files to choose them.';
-    case 'send_text':
-      return w.sendText(a.peerId, a.text);
     case 'respond_offer':
       return w.respond(a.id, a.accept, a.trust);
     case 'confirm_code':
@@ -177,8 +170,62 @@ async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
 const listeners = new Set<(s: Snapshot) => void>();
 const push = () => {
   const s = current();
-  if (s) listeners.forEach((cb) => cb(s));
+  if (!s) return;
+  listeners.forEach((cb) => cb(s));
+  toPanel(s);
 };
+
+// ---- Quick Drop ------------------------------------------------------------
+// The menu bar panel (panel.html) runs no engine of its own: this window
+// sends it every snapshot, browsers included, and sends what it asks for.
+
+let panelSeen = false;
+function toPanel(s: Snapshot) {
+  if (!panelSeen) return;
+  void import('@tauri-apps/api/event').then(({ emitTo }) => emitTo('panel', 'panel-state', s)).catch(() => {});
+}
+
+/** What Quick Drop may ask this window to do. */
+export type PanelAsk =
+  | { id: number; op: 'send'; ids: string[]; batch: Batch }
+  | { id: number; op: 'call'; cmd: string; args: Record<string, unknown> };
+
+/** Quick Drop asks only for these. */
+const PANEL_CALLS = new Set(['respond_offer', 'set_visibility', 'cancel_transfer', 'open_item', 'reveal_item', 'copy_text']);
+
+if (inTauri && !location.pathname.endsWith('panel.html')) {
+  void import('@tauri-apps/api/event').then(({ listen, emitTo }) => {
+    void listen('panel-hello', () => {
+      panelSeen = true;
+      const s = current();
+      if (s) void emitTo('panel', 'panel-state', s);
+    });
+    // The app says when the panel opens and closes; nothing is sent while
+    // it is closed.
+    void listen('panel-open', () => {
+      panelSeen = true;
+      const s = current();
+      if (s) void emitTo('panel', 'panel-state', s);
+    });
+    void listen('panel-hidden', () => {
+      panelSeen = false;
+    });
+    // An open panel says hello again when this page (re)loads.
+    void emitTo('panel', 'panel-main-ready').catch(() => {});
+    void listen<PanelAsk>('panel-ask', async (e) => {
+      const ask = e.payload;
+      let reply: { id: number; value?: unknown; error?: string };
+      try {
+        if (ask.op === 'send') reply = { id: ask.id, value: await send(ask.ids, ask.batch) };
+        else if (PANEL_CALLS.has(ask.cmd)) reply = { id: ask.id, value: await call(ask.cmd, ask.args) };
+        else throw `Quick Drop cannot ${ask.cmd}`;
+      } catch (err) {
+        reply = { id: ask.id, error: errText(err) };
+      }
+      void emitTo('panel', 'panel-answer', reply);
+    });
+  });
+}
 
 let webSubscribed = false;
 function watchWeb() {
@@ -320,15 +367,164 @@ export function setBrowsersAllowed(on: boolean) {
   location.reload();
 }
 
+// ---- sending to one or more devices ----------------------------------------------
+
+/** What to send. `pick` opens the file picker (call it straight from a click). */
+export type Batch =
+  | { text: string }
+  | { paths: string[] }
+  | { files: PickedFile[] }
+  /** `native`: always the system picker (Quick Drop asks from another window). */
+  | { pick: { folder: boolean; native?: boolean } }
+  | { shared: number };
+
+/** How a send went for one device. */
+export interface SendResult {
+  peerId: string;
+  error?: string;
+}
+
+/** What the Rust engine reports after sending to several devices. */
+interface Sent {
+  results: { peerId: string; id: string | null; error: string | null }[];
+  paths: string[];
+  text: string | null;
+}
+
+const errText = (e: unknown) => (typeof e === 'string' ? e : e instanceof Error ? e.message : 'Could not send');
+
+/** A file the app picked or was given, read through Rust for a browser. */
+class RustFile implements FileSource {
+  constructor(
+    private handle: number,
+    readonly name: string,
+    readonly size: number,
+  ) {}
+  slice(start: number, end: number) {
+    return { arrayBuffer: () => tauriInvoke<ArrayBuffer>('web_read', { handle: this.handle, offset: start, len: end - start }) };
+  }
+}
+
+/** Sends files on disk to browsers, through the browser engine. */
+async function pathsToBrowsers(ids: string[], paths: string[]): Promise<SendResult[]> {
+  if (!ids.length) return [];
+  if (!paths.length) return ids.map((peerId) => ({ peerId, error: 'Send to browsers on their own: pick the files again for them.' }));
+  let list: { handle: number; relPath: string; size: number }[];
+  try {
+    list = await tauriInvoke('web_sources', { paths });
+  } catch (e) {
+    // The apps may have started already: report this for browsers only.
+    return ids.map((peerId) => ({ peerId, error: errText(e) }));
+  }
+  if (!list.length) return ids.map((peerId) => ({ peerId, error: 'There are no files in that folder.' }));
+  const files = list.map((f) => ({ file: new RustFile(f.handle, f.relPath.split('/').pop()!, f.size), path: f.relPath }));
+  // The files are forgotten once every send of them is over.
+  let left = ids.length;
+  const ended = () => {
+    if (--left === 0) void tauriInvoke('web_sources_done', { handles: list.map((f) => f.handle) }).catch(() => {});
+  };
+  return ids.map((peerId) => {
+    try {
+      web!.sendFiles(peerId, files, false, ended);
+      return { peerId };
+    } catch (e) {
+      ended();
+      return { peerId, error: errText(e) };
+    }
+  });
+}
+
+function toBrowsers(ids: string[], send: (id: string) => unknown): SendResult[] {
+  return ids.map((peerId) => {
+    try {
+      send(peerId);
+      return { peerId };
+    } catch (e) {
+      return { peerId, error: errText(e) };
+    }
+  });
+}
+
+const fromRust = (sent: Sent): SendResult[] =>
+  sent.results.map((r) => (r.error ? { peerId: r.peerId, error: r.error } : { peerId: r.peerId }));
+
+/** Sends the same thing to each device: apps through Rust, browsers through
+ *  the browser engine. Null when the picker was closed. Throws only when it
+ *  started nowhere. */
+async function send(peerIds: string[], b: Batch): Promise<SendResult[] | null> {
+  if (!peerIds.length) throw 'Pick a device first';
+  const out = await sendAll(peerIds, b);
+  if (out && out.every((r) => r.error)) throw out[0].error;
+  return out;
+}
+
+function sendAll(peerIds: string[], b: Batch): Promise<SendResult[] | null> {
+  const w = web;
+  const browsers = inTauri ? peerIds.filter(isWebId) : w ? peerIds : [];
+  const apps = peerIds.filter((id) => !browsers.includes(id));
+  // The file picker must open in the same turn as the click (no await before it).
+  if ('pick' in b && !apps.length && w && !b.pick.native) {
+    return pickFiles(b.pick.folder).then((files) =>
+      files ? toBrowsers(browsers, (id) => w.sendFiles(id, files, b.pick.folder)) : null,
+    );
+  }
+  return (async () => {
+    if (mock) {
+      if ('pick' in b) {
+        const sent = (await mock.call('pick_and_send', { peerIds, folder: b.pick.folder })) as Sent | null;
+        return sent && fromRust(sent);
+      }
+      if ('shared' in b) return fromRust((await mock.call('send_shared', { peerIds, id: b.shared })) as Sent);
+      const cmd = 'text' in b ? 'send_text' : 'send_paths';
+      return Promise.all(
+        peerIds.map((peerId) =>
+          mock.call(cmd, { peerId, ...b }).then(
+            () => ({ peerId }),
+            (e) => ({ peerId, error: errText(e) }),
+          ),
+        ),
+      );
+    }
+    const results: SendResult[] = [];
+    if ('text' in b) {
+      if (w) results.push(...toBrowsers(browsers, (id) => w.sendText(id, b.text)));
+      for (const peerId of apps) {
+        await tauriInvoke('send_text', { peerId, text: b.text }).then(
+          () => results.push({ peerId }),
+          (e) => results.push({ peerId, error: errText(e) }),
+        );
+      }
+    } else if ('files' in b) {
+      if (w) results.push(...toBrowsers(browsers, (id) => w.sendFiles(id, b.files)));
+      results.push(...apps.map((peerId) => ({ peerId, error: 'Drop the files on the window to send them to an app.' })));
+    } else if ('paths' in b) {
+      for (const peerId of apps) {
+        await tauriInvoke('send_paths', { peerId, paths: b.paths }).then(
+          () => results.push({ peerId }),
+          (e) => results.push({ peerId, error: errText(e) }),
+        );
+      }
+      results.push(...(await pathsToBrowsers(browsers, b.paths)));
+    } else if ('pick' in b) {
+      const sent = await tauriInvoke<Sent | null>('pick_and_send', { peerIds: apps, folder: b.pick.folder });
+      if (!sent) return null;
+      results.push(...fromRust(sent), ...(await pathsToBrowsers(browsers, sent.paths)));
+    } else {
+      const sent = await tauriInvoke<Sent>('send_shared', { peerIds: apps, id: b.shared });
+      results.push(...fromRust(sent));
+      const text = sent.text;
+      if (text !== null && w) results.push(...toBrowsers(browsers, (id) => w.sendText(id, text)));
+      else results.push(...(await pathsToBrowsers(browsers, sent.paths)));
+    }
+    // In the order the devices were picked.
+    return peerIds.map((id) => results.find((r) => r.peerId === id) ?? { peerId: id, error: 'Could not send' });
+  })();
+}
+
 export const api = {
   getState,
-  sendPaths: (peerId: string, paths: string[]) => call<string>('send_paths', { peerId, paths }),
-  /** Website: files dropped on the page. */
-  sendFiles: (peerId: string, files: PickedFile[]) => call<string>('send_files', { peerId, files }),
-  pickAndSend: (peerId: string, folder: boolean) =>
-    call<string | null>('pick_and_send', { peerId, folder }),
-  sendText: (peerId: string, text: string) => call<string>('send_text', { peerId, text }),
-  sendShared: (peerId: string, id: number) => call<string>('send_shared', { peerId, id }),
+  /** Sends the same thing to one or more devices. */
+  send,
   dropShared: () => call<void>('drop_shared'),
   respond: (id: string, accept: boolean, trust: boolean) =>
     call<void>('respond_offer', { id, accept, trust }),

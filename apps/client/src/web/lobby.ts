@@ -8,7 +8,7 @@
 // and AES-GCM ciphertext.
 
 import { RELAYS, Relays } from './relay';
-import { b64, dec, enc, sha256Hex, unb64 } from './util';
+import { b64, cleanLabel, dec, enc, hex, sha256Hex, unb64 } from './util';
 
 export const STUN = ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'];
 
@@ -38,7 +38,23 @@ interface Room {
   aes: CryptoKey;
 }
 
+/** Rounds of PBKDF2 for a code room. Relays (and anyone listening to them)
+ *  see room topics; this makes trying every 8-character code against them
+ *  take months instead of minutes. */
+const CODE_ROUNDS = 200_000;
+
 async function makeRoom(key: string): Promise<Room> {
+  if (key.startsWith('code:')) {
+    const ikm = await crypto.subtle.importKey('raw', enc.encode(key), 'PBKDF2', false, ['deriveBits']);
+    const bits = new Uint8Array(
+      await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: enc.encode('onedrop-code-room-v1'), iterations: CODE_ROUNDS }, ikm, 512),
+    );
+    const aes = await crypto.subtle.importKey('raw', bits.slice(32), 'AES-GCM', false, ['encrypt', 'decrypt']);
+    return { key, topic: hex(bits.slice(0, 32)), aes };
+  }
+  // A network room's name is the network's public address, which is no
+  // secret: these rooms are like the local network itself, open to anyone
+  // who is (or claims to be) on it.
   const ikm = await crypto.subtle.importKey('raw', enc.encode(key), 'HKDF', false, ['deriveKey']);
   const aes = await crypto.subtle.deriveKey(
     { name: 'HKDF', hash: 'SHA-256', salt: enc.encode('onedrop-room-v1'), info: new Uint8Array() },
@@ -49,6 +65,18 @@ async function makeRoom(key: string): Promise<Room> {
   );
   return { key, topic: sha256Hex('onedrop-topic-v1:' + key), aes };
 }
+
+/** Rooms already worked out, by name (code rooms are slow to make). */
+const made = new Map<string, Promise<Room>>();
+const roomFor = (key: string) => {
+  let r = made.get(key);
+  if (!r) {
+    r = makeRoom(key);
+    made.set(key, r);
+    r.catch(() => made.delete(key));
+  }
+  return r;
+};
 
 /** This network's public addresses, from a STUN server. Empty when offline.
  *  A v6 address is cut to its /64 prefix: one network, many device addresses. */
@@ -139,6 +167,14 @@ export class Lobby {
   }
 
   private onHide = () => this.leave();
+  private turn = 0;
+
+  /** Where a device was last heard, so signals to it go there. Kept small:
+   *  anyone in a room can make up ids. */
+  private heard(id: string, room: string) {
+    if (this.heardIn.size >= 512 && !this.heardIn.has(id)) this.heardIn.clear();
+    this.heardIn.set(id, room);
+  }
 
   get connected() {
     return this.relays.connected;
@@ -149,8 +185,11 @@ export class Lobby {
   }
 
   async setRooms(keys: string[]) {
-    for (const k of keys) if (!this.rooms.has(k)) this.rooms.set(k, await makeRoom(k));
-    for (const k of [...this.rooms.keys()]) if (!keys.includes(k)) this.rooms.delete(k);
+    const turn = ++this.turn;
+    const rooms = await Promise.all(keys.map(roomFor));
+    // A later call won the race.
+    if (turn !== this.turn) return;
+    this.rooms = new Map(rooms.map((r) => [r.key, r]));
     this.relays.setTopics([...this.rooms.values()].map((r) => r.topic));
     this.announce();
   }
@@ -207,14 +246,16 @@ export class Lobby {
     if (typeof msg?.ts !== 'number' || Math.abs(Date.now() - msg.ts) > MAX_AGE) return;
     if (msg.t === 'hello') {
       if (typeof msg.id !== 'string' || msg.id === this.myId || !/^[0-9a-f]{32}$/.test(msg.id)) return;
-      this.heardIn.set(msg.id, room.key);
+      this.heard(msg.id, room.key);
       const { id, name, os, kind, app } = msg;
-      this.on.hello({ id, name: String(name).slice(0, 60), os: String(os), kind: String(kind), app }, room.key);
+      const appId = typeof app === 'string' && app.length <= 128 ? app : undefined;
+      this.on.hello({ id, name: cleanLabel(name) || 'Device', os: cleanLabel(os, 16), kind: cleanLabel(kind, 16), app: appId }, room.key);
     } else if (msg.t === 'bye') {
       if (typeof msg.id === 'string' && msg.id !== this.myId) this.on.bye(msg.id);
     } else if (msg.t === 'sig') {
-      if (msg.to !== this.myId || typeof msg.from !== 'string') return;
-      this.heardIn.set(msg.from, room.key);
+      if (msg.to !== this.myId || typeof msg.from !== 'string' || msg.from === this.myId) return;
+      if (!/^[0-9a-f]{32}$/.test(msg.from) || !msg.data || typeof msg.data !== 'object') return;
+      this.heard(msg.from, room.key);
       this.on.signal(msg.from, msg.data);
     }
   }

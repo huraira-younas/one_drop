@@ -47,7 +47,7 @@ pub const PARTIAL_DIR: &str = ".onedrop-partial";
 const DECISION_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 /// Extra free space to keep on the disk beyond what a transfer needs.
-const SPACE_MARGIN: u64 = 64 << 20;
+pub(crate) const SPACE_MARGIN: u64 = 64 << 20;
 
 /// How long a new connection has for the TLS handshake.
 const TLS_TIMEOUT: Duration = Duration::from_secs(5);

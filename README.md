@@ -16,7 +16,7 @@ Text, links, files and whole folders go straight from one device to another over
 
 **[Open the website](https://huraira-younas.github.io/one_drop/)** · [Download](https://github.com/huraira-younas/one_drop/releases/latest)
 
-[Features](#features) · [Screenshots](#screenshots) · [How it works](#how-it-works) · [Build from source](#build-from-source) · [Releasing](#releasing) · [CLI](#command-line) · [Roadmap](#roadmap)
+[Install](#install) · [Features](#features) · [Screenshots](#screenshots) · [How it works](#how-it-works) · [Build from source](#build-from-source) · [Releasing](#releasing) · [CLI](#command-line) · [Roadmap](#roadmap)
 
 </div>
 
@@ -24,23 +24,40 @@ Text, links, files and whole folders go straight from one device to another over
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/nearby-dark.png">
-  <img alt="One Drop on macOS: nearby devices on a radar, with a send panel and live transfers" src="docs/images/nearby-light.png">
+  <img alt="One Drop on macOS: nearby devices on a radar, two of them picked to get the same files, with a send panel and live transfers" src="docs/images/nearby-light.png">
 </picture>
+
+## Install
+
+Download the file for your device from the [latest release](https://github.com/huraira-younas/one_drop/releases/latest).
+
+| Device | Download | First start |
+|---|---|---|
+| Mac (Apple silicon and Intel) | `OneDrop-…-macos-universal.dmg` | Open the `.dmg` and drag **One Drop** onto **Applications**. One Drop is not notarized by Apple yet, so the first time you open it macOS says *"One Drop" Not Opened*. Click **Done**, open **System Settings → Privacy & Security**, scroll down to *"One Drop" was blocked*, click **Open Anyway** and confirm with your password or Touch ID. You do this only once. |
+| Windows | `OneDrop-…-windows-x64-setup.exe` (or the `.msi`) | The installer is not code-signed yet. If SmartScreen says *Windows protected your PC*, click **More info → Run anyway**. |
+| Linux | `.AppImage`, `.deb` or `.rpm` | AppImage: `chmod +x OneDrop-*.AppImage`, then run it. Debian or Ubuntu: `sudo apt install ./OneDrop-*.deb`. |
+| Android | `OneDrop-…-universal.apk` | Open it on the phone and allow your browser or file manager to install apps when Android asks. |
+| iPhone | `OneDrop-…-unsigned.ipa` | Not signed: AltStore or Sideloadly can sign and install it with your own Apple ID. |
+| Any browser | – | [Open the website](https://huraira-younas.github.io/one_drop/), nothing to install. |
+
+Desktop apps check for updates and install signed ones themselves. Each release page lists the same steps.
 
 ## Features
 
-- **Finds devices on its own.** Open the app and nearby devices appear on the radar. No pairing codes to type and no setup. You can also scan another device's QR code with your phone, or connect by IP address.
+- **Finds devices on its own.** Open the app and nearby devices appear on the radar. No pairing codes to type and no setup. You can also scan another device's QR code with your phone, in One Drop or with the phone's own camera app (it opens One Drop through an `onedrop://` link), or connect by IP address.
 - **Any file, any size.** Send one file, many files or a whole folder with its structure. Files are streamed, so even very large ones keep memory use low.
 - **Text and links too.** Send a note or a link, and copy it on the other side with one tap.
+- **Several devices at once.** Pick more than one device (tap them under **Send to**, or Shift/⌘‑click them on the radar) and the same files or text go to each, side by side. Apps and browsers can be mixed.
 - **Private.** Every transfer is encrypted with TLS 1.3 over QUIC, and each device is identified by its certificate fingerprint. The first time you send to a device, you check that both screens show the same 6‑digit code before anything leaves, so you know you reached the right device.
 - **You stay in control.** Nothing is saved until the receiver taps Accept. Mark a device as trusted to accept from it automatically.
 - **Verified and resumable.** Every chunk is checked with a BLAKE3 hash. If the connection drops, the transfer picks up where it stopped.
 - **Works offline.** Everything stays on your local network. No internet connection is needed.
 - **Clear progress.** Live speed and time left, pause, resume and cancel, plus a history of everything you sent and received.
-- **Keeps going in the background.** Closing the window leaves One Drop in the menu bar or system tray, so it can still receive, and it tells you with a notification when something arrives. Computers stay awake while files move, and Android keeps a transfer going when you switch apps.
+- **Quick Drop from the menu bar.** On a Mac, click the One Drop icon in the menu bar; on Windows, click the tray icon. A small panel opens with the nearby devices: drop files on one and they go at once, without opening the main window. Click a device to choose files, or the bubble next to it to send text. New requests can be accepted there too. The panel stays open while you drag files from Finder or Explorer, and closes with Escape, another click on the icon, or when you move away after a drop. Right-click the icon for its menu; on Linux, choose **Quick Drop** from that menu.
+- **Keeps going in the background.** Closing the window leaves One Drop in the menu bar or system tray, so it can still receive, and it tells you with a notification when something arrives. Computers stay awake while files move, Android keeps a transfer going when you switch apps, and an iPhone gets about 30 more seconds to finish.
 - **Or just open a web page.** On a device without the app, open the [One Drop website](https://huraira-younas.github.io/one_drop/). Browsers on the same Wi‑Fi find each other and the app on their own, or connect with a short code from anywhere. Files go directly between the devices.
-- **Share from other apps.** On Android, pick One Drop in any app's Share menu, then pick the device.
-- **Light and dark.** Follows your system theme, with layouts made for desktop and phone.
+- **Share from other apps.** On Android, pick One Drop in any app's Share menu, then pick the device. On a Mac, use **Open With → One Drop** in Finder or drop files on the Dock icon. On Windows, right-click files or folders and choose **Send with One Drop**. Starting the app with files or folders as arguments does the same on any computer.
+- **Light and dark.** Follows your system theme, with layouts made for desktop and phone. On computers the app uses the system's own font and controls, and Quick Drop sits on the system's frosted glass (Liquid Glass on macOS 26, acrylic on Windows). Screens and dialogs move with spring motion, and everything stays still if your system asks for reduced motion.
 - **Updates itself.** On desktop the app tells you when a new version is out and installs it with one click. The update must be signed with the project's key, so no one else can push one.
 
 ## Screenshots
@@ -113,11 +130,12 @@ Text, links, files and whole folders go straight from one device to another over
 ### Known limitations
 
 - **Phones** cannot choose a folder to send or change the save folder. On iOS, open received files from the Files app.
+- **Android to apps and browsers at once:** files picked on Android go to the apps you picked; send them to browsers on their own (Android hands out open files, not paths, so they cannot be read twice).
 - **QR scanning on Android** uses Google Play services. Phones without them can connect by address.
 - **Files from cloud apps on Android** (Drive, for example) that are not saved on the phone cannot be sent. Save them on the phone first.
-- **Real iPhones:** discovery was tested only in the simulator. On a real iPhone, finding devices needs Apple's multicast entitlement or a native Bonjour bridge. Connecting by address does not.
+- **Real iPhones:** the iPhone app finds devices through the system's Bonjour service, which needs no special permission from Apple beyond Local Network access. It was tested against the other apps' mDNS on a Mac (set `ONEDROP_BONJOUR=1` to use it there too), but not yet on a real iPhone. Connecting by address or code works either way.
 - **The website** needs internet access to find devices; the files themselves go directly. Browser transfers do not resume after a dropped connection, and a browser can only send files picked or dropped on the page. See [the website's limits](docs/WEBSITE.md#limits).
-- **Background transfers on iPhone:** keep the app open until a transfer finishes. Android keeps going with a notification while you use other apps, but only for transfers that start while One Drop is on screen (Android does not let apps start this from the background), and Android 15 and later limit how long it runs each day.
+- **Background transfers on iPhone:** iOS gives a transfer about 30 seconds after you leave One Drop. A longer one pauses and picks up where it stopped when you open the app again. Android keeps going with a notification while you use other apps, but only for transfers that start while One Drop is on screen (Android does not let apps start this from the background), and Android 15 and later limit how long it runs each day.
 
 ## How it works
 
@@ -143,7 +161,7 @@ sequenceDiagram
     R->>S: FileResult, then TransferDone
 ```
 
-- **Discovery:** each device announces itself over mDNS as `_onedrop._udp`. The record carries its id, name, kind and certificate fingerprint.
+- **Discovery:** each device announces itself over mDNS as `_onedrop._udp`. The record carries its id, name, kind and certificate fingerprint. A LAN beacon on UDP port `47821` runs beside it for networks that block mDNS: devices ask "who is here?" by broadcast and by a sweep of the local /24, and visible devices answer with the same details.
 - **Connection:** QUIC on UDP port `47820`. If that port is busy, the app picks a free one and announces it.
 - **Integrity:** the receiver writes into `<save folder>/.onedrop-partial/` and checks every chunk. A file gets its real name only after its whole-file hash matches, so a half-written file never shows up as finished.
 - **Resume:** a small journal next to each partial file records the chunks that arrived. When the sender tries again, only the missing chunks travel.
@@ -157,7 +175,8 @@ sequenceDiagram
 - **Marked as downloaded.** Received files carry the system's download mark (quarantine on macOS, Mark of the Web on Windows), so Gatekeeper or SmartScreen checks them before they run. **Open** shows apps, scripts and other files that can run code in their folder instead of starting them.
 - **Limits for strangers.** The receiver caps connections, waiting offers, names, offer sizes and timeouts, so a device on the same Wi‑Fi cannot freeze or fill it up. Trusted devices are not held back by these limits. Partial files nobody resumes are deleted after 7 days.
 - **Sharing on Android.** One Drop accepts files that other apps share with it, but never a link into its own storage, so an app cannot use a share to send away this phone's identity key or history. What is about to be sent is listed by name before you pick a device.
-- **QR codes.** A scanned code counts as checking the device, so it is only accepted when it points to an address on the local network.
+- **Only what you chose is sent.** The app's window can send only files and folders you picked, dropped on it or shared with One Drop; Rust keeps that list, so a bug in the window cannot read or send other files. A web page can start One Drop with an `onedrop:` link, but never with a file: links do not turn into paths, and nothing shared from outside is sent until you pick the devices.
+- **QR codes.** A code scanned in One Drop counts as checking the device, so it is only accepted when it points to an address on the local network. An `onedrop://` link opened by the system (from the camera app, but also any web page or app can open one) only adds the device: its code is still compared before the first send.
 - **Signed updates.** The desktop app installs only updates signed with the project's update key, and the signature names the version, so an old release cannot be passed off as new. The update check only asks GitHub which version is newest; it can be turned off in Settings.
 
 ### Website
@@ -255,24 +274,26 @@ cargo clippy --workspace --all-targets -- -D warnings
 npm run check    # TypeScript
 ```
 
+A bad network: `scripts/chaos.sh` sends between two CLI copies over a loopback with 5% packet loss, delay and reordering (Linux `tc netem`, needs sudo), breaks a transfer and resumes it, and sends a folder of many small files, checking every byte. `NETEM=0 scripts/chaos.sh` runs the same checks on any system without the bad network. The CI workflow (`.github/workflows/ci.yml`) runs lint and tests on Linux and Windows and this script on every push.
+
 ## Releasing
 
 Push a version tag, and GitHub Actions does the rest:
 
 ```bash
-git tag v0.2.0
-git push origin v0.2.0
+git tag v0.5.1
+git push origin v0.5.1
 ```
 
-The [release workflow](.github/workflows/release.yml) runs the tests first (TypeScript check, `cargo clippy`, `cargo test`). When they pass it builds every app side by side and publishes them as a GitHub release named after the tag. The version inside the apps comes from the tag, so `tauri.conf.json` does not need a bump. A tag with a dash, such as `v0.2.0-beta.1`, becomes a pre-release.
+The [release workflow](.github/workflows/release.yml) runs the tests first (TypeScript check, `cargo clippy`, `cargo test`). When they pass it builds every app side by side and publishes them as a GitHub release named after the tag. The version inside the apps comes from the tag, so `tauri.conf.json` does not need a bump. A tag with a dash, such as `v0.5.1-beta.1`, becomes a pre-release.
 
 | Platform | Built on | Files |
 |---|---|---|
-| macOS | macOS (Apple silicon) | `OneDrop-0.2.0-macos-universal.dmg`, for Apple silicon and Intel |
-| Windows | Windows | `OneDrop-0.2.0-windows-x64.msi` and `OneDrop-0.2.0-windows-x64-setup.exe` |
+| macOS | macOS (Apple silicon) | `OneDrop-0.5.1-macos-universal.dmg`, for Apple silicon and Intel |
+| Windows | Windows | `OneDrop-0.5.1-windows-x64.msi` and `OneDrop-0.5.1-windows-x64-setup.exe` |
 | Linux | Ubuntu 22.04 | `.AppImage`, `.deb` and `.rpm` |
-| Android | Ubuntu | `OneDrop-0.2.0-universal.apk`, for every Android CPU type |
-| iOS | macOS | `OneDrop-0.2.0.ipa`, or `OneDrop-0.2.0-unsigned.ipa` without signing secrets |
+| Android | Ubuntu | `OneDrop-0.5.1-universal.apk`, for every Android CPU type |
+| iOS | macOS | `OneDrop-0.5.1.ipa`, or `OneDrop-0.5.1-unsigned.ipa` without signing secrets |
 
 To try the pipeline without publishing, open **Actions → Release → Run workflow**. The files are attached to the run.
 
@@ -334,7 +355,7 @@ onedrop send --text "Meeting at 5, Room 3" --to "blue fox"
 ```
 
 - `--to` takes a device name (or part of it), an id, an IP, or `IP:PORT`.
-- If mDNS is blocked on your network, pass the address and fingerprint: `--to 192.168.1.8:47820 --fp <fingerprint>`. `onedrop id` prints the fingerprint.
+- If neither mDNS nor the beacon gets through on your network, pass the address and fingerprint: `--to 192.168.1.8:47820 --fp <fingerprint>`. `onedrop id` prints the fingerprint.
 - The first time, `send` shows the verification code and asks whether the receiver shows the same one; nothing is sent before you answer yes. `--fp` (a fingerprint you checked another way) or `--yes` skips the question.
 - If a transfer breaks, run the same command again. Data that already arrived is not sent again.
 
@@ -343,20 +364,21 @@ onedrop send --text "Meeting at 5, Room 3" --to "blue fox"
 - **macOS** asks for Local Network access the first time. If it is off, the app shows a banner with a button that opens System Settings.
 - **iOS** asks for Local Network access the first time.
 - **Android** asks to show notifications the first time files move; the notification is what lets a transfer go on while you use other apps. Scanning a QR code asks for the camera.
-- **Quitting on a computer:** closing the window keeps One Drop running so it can receive. Quit from the menu bar or tray icon (or with ⌘Q on a Mac). Opening One Drop again brings the running window back, and a request from a new device brings it back by itself. On Linux the tray icon needs `libayatana-appindicator3` (GNOME also needs the AppIndicator extension); without the library, closing the window quits.
-- **Firewalls** may ask to allow UDP port `47820`.
-- **A device does not appear?** Both devices must be on the same network, and some guest or public Wi‑Fi networks block devices from seeing each other. Try **Connect by address** or a phone hotspot.
+- **Quitting on a computer:** closing the window keeps One Drop running so it can receive. Quit from the menu bar or tray icon (or with ⌘Q on a Mac). Opening One Drop again brings the running window back, and a request from a new device brings it back by itself. A left click on the icon opens Quick Drop; a right click shows the menu (**Quick Drop**, **Open One Drop**, **Quit**). On Linux the tray icon needs `libayatana-appindicator3` (GNOME also needs the AppIndicator extension); without the library, closing the window quits.
+- **Firewalls** may ask to allow One Drop, or UDP ports `47820` (transfers) and `47821` (finding devices).
+- **Windows Explorer menu:** One Drop adds **Send with One Drop** for the current user each time it starts. The `setup.exe` uninstaller removes it; after uninstalling the `.msi`, remove `HKEY_CURRENT_USER\Software\Classes\*\shell\OneDrop` and `...\Directory\shell\OneDrop` with Registry Editor if the entry stays.
+- **A device does not appear?** Both devices must be on the same network, and some guest or public Wi‑Fi networks block devices from seeing each other. One Drop also looks by broadcast and by asking every address of the local /24, so it can take up to 10 seconds on networks that block mDNS. If it still does not show, try **Connect by address** or a phone hotspot.
 - **Android emulator:** the emulator sits behind its own NAT. To send to it from the Mac, forward a port and turn off the emulator's Wi‑Fi so replies take the forwarded path:
 
   ```bash
-  adb emu redir add udp:47821:47820
+  adb emu redir add udp:47822:47820
   ```
 
   ```bash
   adb shell svc wifi disable
   ```
 
-  Then send to `127.0.0.1:47821`. Afterwards, run `adb shell svc wifi enable` and `adb emu redir del udp:47821`.
+  Then send to `127.0.0.1:47822`. Afterwards, run `adb shell svc wifi enable` and `adb emu redir del udp:47822`.
 - **iOS simulator** shares the Mac's network, so you can send to `127.0.0.1:<app port>` directly.
 
 ## Project structure
@@ -365,26 +387,28 @@ onedrop send --text "Meeting at 5, Room 3" --to "blue fox"
 apps/client/            React + TypeScript interface, shared by desktop, phone and the website
   src/                  screens, dialogs, styles, and the sample-data engine for the preview
   src/web/              the browser engine: relays, rooms, WebRTC, transfers
+  src/panel/            Quick Drop, the menu bar and tray panel (panel.html)
   src-tauri/            Tauri 2 app in Rust: engine, commands, settings, history
     gen/android/        Android project (Gradle)
     gen/apple/          iOS project (Xcode)
 crates/
   onedrop-proto/        wire protocol: messages, framing, chunk and resume logic (no I/O, WebAssembly-ready)
-  onedrop-core/         engine: identity, QUIC with pinned TLS, mDNS, send and receive, resume
+  onedrop-core/         engine: identity, QUIC with pinned TLS, mDNS and the LAN beacon, send and receive, resume
   onedrop-cli/          the onedrop command: id, list, receive, send
 assets/brand/           app and tray icons (SVG)
 docs/                   architecture, protocol and README images
 scripts/app.mjs         the npm run dev / npm run build commands
-.github/workflows/      the release pipeline (release.yml) and the website (pages.yml)
+scripts/chaos.sh        transfers over a lossy network (packet loss, delay, resume)
+.github/workflows/      checks on every push (ci.yml), the release pipeline (release.yml) and the website (pages.yml)
 dist/                   finished builds (not in git)
 ```
 
 ## Roadmap
 
 - [x] **Phase 0: core engine and CLI.** Discovery, encrypted QUIC transfers, chunk hashing and resume.
-- [ ] **Phase 1: apps.** Done: macOS, Android and iOS apps with sending, receiving, progress and history; sending files picked on Android; QR connect on phones; menu bar and tray icon, notifications and keep-awake on computers; Android background transfers and sharing from other apps. Next: iPhone background transfers, and testing the Windows and Linux builds.
+- [ ] **Phase 1: apps.** Done: macOS, Android and iOS apps with sending, receiving, progress and history; sending files picked on Android; QR connect on phones; menu bar and tray icon, notifications and keep-awake on computers; Android background transfers and sharing from other apps; iPhone discovery through Bonjour and a short background task; `onedrop://` links from the camera app. Next: testing on real iPhones, Windows and Linux.
 - [x] **Phase 2: website.** Browser to browser and browser to app over WebRTC, found through public Nostr relays, hosted on GitHub Pages.
-- [ ] **Phase 3: hardening.** Done: Android signing and signed desktop auto-update. Next: Apple and Windows signing, store releases, TCP fallback, network chaos tests.
-- [ ] **Phase 4: system integration.** Share sheet, Windows context menu, clipboard sync, several receivers at once.
+- [ ] **Phase 3: hardening.** Done: Android signing, signed desktop auto-update, a LAN beacon beside mDNS, and network chaos tests in CI. Next: Apple and Windows signing, store releases, TCP fallback.
+- [ ] **Phase 4: system integration.** Done: several receivers at once, the Windows Explorer menu, Open With and the Dock on a Mac. Next: an iPhone share extension, clipboard sync.
 
 The full plan is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#10-roadmap).

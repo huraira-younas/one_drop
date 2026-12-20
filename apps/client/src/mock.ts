@@ -77,6 +77,8 @@ export function createMock() {
     shared: new URLSearchParams(location.search).has('share')
       ? { id: 1, label: '3 files', lines: ['IMG_2041.jpg', 'IMG_2042.jpg', 'Trip notes.pdf'] }
       : null,
+    // Add ?link to the address to see the app opened by an onedrop:// link.
+    openedLink: new URLSearchParams(location.search).has('link') ? { id: 1, peerId: 'owl', error: null } : null,
     // Add ?blocked to the address to see the local network warning.
     network: {
       listening: true,
@@ -152,18 +154,26 @@ export function createMock() {
 
   const handlers: Record<string, (a: Record<string, any>) => unknown> = {
     get_state: () => structuredClone(snap),
-    pick_and_send: ({ peerId, folder }) =>
-      folder
-        ? newItem(peerId, { name: 'Wedding photos', kind: 'folder', count: 326, totalBytes: 2150 * MB })
-        : newItem(peerId, { name: 'holiday-video.mov', totalBytes: 1843 * MB }),
+    pick_and_send: ({ peerIds, folder }) => ({
+      results: (peerIds as string[]).map((peerId) => ({
+        peerId,
+        id: folder
+          ? newItem(peerId, { name: 'Wedding photos', kind: 'folder', count: 326, totalBytes: 2150 * MB })
+          : newItem(peerId, { name: 'holiday-video.mov', totalBytes: 1843 * MB }),
+        error: null,
+      })),
+      paths: [],
+      text: null,
+    }),
     send_paths: ({ peerId, paths }) =>
       newItem(peerId, { name: String(paths[0]).split('/').pop(), totalBytes: 120 * MB }),
-    send_shared: ({ peerId, id }) => {
+    send_shared: ({ peerIds, id }) => {
       const shared = snap.shared;
       if (!shared || shared.id !== id) throw 'Something else was just shared. Check it, then pick a device again.';
       const name = shared.label;
       snap.shared = null;
-      return newItem(peerId, { name, totalBytes: 4 * MB });
+      const results = (peerIds as string[]).map((peerId) => ({ peerId, id: newItem(peerId, { name, totalBytes: 4 * MB }), error: null }));
+      return { results, paths: [], text: null };
     },
     drop_shared: () => {
       snap.shared = null;

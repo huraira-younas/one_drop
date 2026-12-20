@@ -5,6 +5,11 @@
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-in: cubic-bezier(0.55, 0, 1, 0.45);
   --ease-pop: cubic-bezier(0.34, 1.5, 0.64, 1);
+  /* Springs, as in native and Flutter apps: a soft one that settles with a
+     slight overshoot (about 0.55 s), and a bouncier one for things that pop
+     in (about 0.8 s). Plain curves where linear() is missing. */
+  --spring: cubic-bezier(0.25, 1.15, 0.5, 1);
+  --bounce: cubic-bezier(0.34, 1.56, 0.64, 1);
   --accent: #2563eb;
   --scheme: light;
   --bg: #f5f7fb;
@@ -118,8 +123,40 @@
   --ring-shadow: 0 8px 22px #2563eb59;
 }
 
+@supports (transition-timing-function: linear(0, 1)) {
+  :root {
+    --spring: linear(0, 0.037, 0.126, 0.244, 0.372, 0.497, 0.612, 0.713, 0.798, 0.867, 0.920, 0.960, 0.989, 1.008, 1.020, 1.026, 1.028, 1.028, 1.026, 1.022, 1.019, 1.015, 1.012, 1.009, 1.006, 1.004, 1.003, 1.001, 1.001, 1.000, 1.000, 0.999, 1);
+    --bounce: linear(0, 0.082, 0.275, 0.510, 0.737, 0.923, 1.055, 1.132, 1.162, 1.156, 1.129, 1.091, 1.053, 1.021, 0.996, 0.981, 0.974, 0.974, 0.977, 0.983, 0.990, 0.995, 1.000, 1.002, 1.004, 1.004, 1.004, 1.003, 1.002, 1.001, 1.000, 1.000, 1);
+  }
+}
+
+/* The app, not the website: the system's own font and arrow cursor, no
+   rubber-band scrolling, nothing dragged out of the page by accident. */
+:root.native {
+  --font: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI Variable Text', 'Segoe UI', system-ui, Roboto,
+    'Helvetica Neue', sans-serif;
+  --mono: ui-monospace, 'SF Mono', 'Cascadia Mono', Menlo, Consolas, monospace;
+}
+
+.native,
+.native body {
+  overscroll-behavior: none;
+}
+
+.native button,
+.native [role='button'],
+.native label {
+  cursor: default;
+}
+
+.native img,
+.native svg {
+  -webkit-user-drag: none;
+}
+
 * {
   box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
 }
 
 html,
@@ -294,8 +331,8 @@ h2 {
 
 .nav-pill.ready {
   transition:
-    transform 0.32s var(--ease-out),
-    width 0.32s var(--ease-out);
+    transform 0.55s var(--spring),
+    width 0.55s var(--spring);
 }
 
 .count {
@@ -743,7 +780,7 @@ h2 {
   align-items: center;
   text-align: center;
   transform-origin: 50% 28px;
-  animation: peer-in 0.46s var(--ease-pop) both;
+  animation: peer-in 0.8s var(--bounce) both;
   animation-delay: calc(var(--i, 0) * 45ms);
 }
 
@@ -922,6 +959,46 @@ h2 {
   border-color: var(--chip-on-bg);
 }
 
+.chip.sm {
+  height: 30px;
+  padding: 0 12px;
+  font-size: 13px;
+}
+
+/* The devices a send goes to, under the picked device. */
+.send-to {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.send-to > span {
+  margin-right: 2px;
+}
+
+/* Several devices picked: their count on the icon. */
+.tile.many {
+  position: relative;
+}
+
+.tile.many::after {
+  content: attr(data-count);
+  position: absolute;
+  right: -6px;
+  top: -6px;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--chip-on-bg);
+  color: var(--chip-on-text);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 20px;
+  text-align: center;
+}
+
 .radar-foot {
   display: flex;
   flex-wrap: wrap;
@@ -961,6 +1038,8 @@ h2 {
 }
 
 .trust {
+  flex: none;
+  white-space: nowrap;
   font-size: 12px;
   font-weight: 600;
   color: var(--lost);
@@ -1580,6 +1659,28 @@ textarea.input {
   font-weight: 500;
 }
 
+.share-peer[aria-pressed='true'] {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+}
+
+/* A round check that fills in when the row is picked. */
+.share-peer .tick {
+  margin-left: auto;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  border: 2px solid var(--line);
+}
+
+.share-peer[aria-pressed='true'] .tick {
+  border-color: var(--chip-on-bg);
+  background: var(--chip-on-bg)
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Cpath d='M5 10.5l3.2 3L15 7' fill='none' stroke='white' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")
+    center / 16px no-repeat;
+}
+
 /* ---- scanning a QR code: the camera shows through the page ---- */
 
 html.scanning,
@@ -1652,7 +1753,7 @@ html.scanning #root {
 }
 
 .page {
-  animation: page-in 0.34s var(--ease-out) both;
+  animation: page-in 0.55s var(--spring) both;
 }
 
 .page.leaving {
@@ -1669,7 +1770,7 @@ html.scanning #root {
 }
 
 .pop {
-  animation: pop-in 0.34s var(--ease-pop) both;
+  animation: pop-in 0.7s var(--bounce) both;
 }
 
 .spin-in {
@@ -1678,12 +1779,12 @@ html.scanning #root {
 }
 
 .badge {
-  animation: pop-in 0.34s var(--ease-pop) both;
+  animation: pop-in 0.7s var(--bounce) both;
 }
 
 .badge.wait {
   animation:
-    pop-in 0.34s var(--ease-pop) both,
+    pop-in 0.7s var(--bounce) both,
     nudge 1.8s ease-in-out 0.4s infinite;
 }
 
@@ -1732,7 +1833,7 @@ html.scanning #root {
 }
 
 .dialog {
-  animation: dialog-in 0.3s var(--ease-out) both;
+  animation: dialog-in 0.55s var(--spring) both;
 }
 
 .overlay.out {
@@ -1745,7 +1846,7 @@ html.scanning #root {
 }
 
 .toast {
-  animation: toast-in 0.34s var(--ease-out) both;
+  animation: toast-in 0.55s var(--spring) both;
 }
 
 .toast.out {
@@ -1769,9 +1870,10 @@ html.scanning #root {
     background-color 0.16s,
     border-color 0.16s,
     color 0.16s,
-    transform 0.14s var(--ease-out);
+    transform 0.5s var(--spring);
 }
 
+/* Pressed: in fast, then a spring back on release. */
 .btn:active:not(:disabled),
 .chip:active,
 .icon-btn:active,
@@ -1779,7 +1881,8 @@ html.scanning #root {
 .x:active,
 .tabbar button:active,
 .dropzone:active {
-  transform: scale(0.97);
+  transform: scale(0.96);
+  transition-duration: 0.16s, 0.16s, 0.16s, 0.08s;
 }
 
 @media (hover: hover) {

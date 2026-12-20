@@ -20,7 +20,7 @@ use anyhow::{Context, Result, anyhow, ensure};
 
 use crate::fsio::{create_unique_dir, mark_downloaded, rename_unique};
 use crate::proto::path::sanitize_rel_path;
-use crate::receive::PARTIAL_DIR;
+use crate::receive::{PARTIAL_DIR, SPACE_MARGIN};
 
 /// One transfer from a browser.
 pub struct WebInbox {
@@ -28,6 +28,8 @@ pub struct WebInbox {
     /// Top-level folder as sent → the folder made for it.
     tops: HashMap<String, String>,
     first: Option<PathBuf>,
+    /// Bytes still allowed: what the user accepted.
+    left: u64,
 }
 
 /// One file being written.
@@ -40,18 +42,30 @@ pub struct WebFile {
 }
 
 impl WebInbox {
-    pub fn new(save_dir: &Path) -> Result<Self> {
+    /// A transfer of `total` bytes, the size the user accepted. Refused when
+    /// the save folder's disk has no room for it.
+    pub fn new(save_dir: &Path, total: u64) -> Result<Self> {
         fs::create_dir_all(save_dir.join(PARTIAL_DIR))
             .with_context(|| format!("creating {}", save_dir.display()))?;
+        if let Ok(free) = fs4::available_space(save_dir) {
+            ensure!(
+                free >= total.saturating_add(SPACE_MARGIN),
+                "Not enough free space in {}",
+                save_dir.display()
+            );
+        }
         Ok(Self {
             save_dir: save_dir.to_path_buf(),
             tops: HashMap::new(),
             first: None,
+            left: total,
         })
     }
 
     /// Starts the file at `rel` ("photo.jpg" or "Photos/2026/a.jpg").
     pub fn file(&mut self, rel: &str, size: u64) -> Result<WebFile> {
+        ensure!(size <= self.left, "the sender sent more than it offered");
+        self.left -= size;
         let parts = sanitize_rel_path(rel).map_err(|e| anyhow!("bad file name {rel:?}: {e}"))?;
         let dest = if parts.len() == 1 {
             self.save_dir.join(not_partial(&parts[0]))
@@ -180,7 +194,7 @@ mod tests {
         fs::create_dir(dir.path().join("Photos")).unwrap();
         fs::write(dir.path().join("Photos/old.jpg"), b"old").unwrap();
 
-        let mut inbox = WebInbox::new(dir.path()).unwrap();
+        let mut inbox = WebInbox::new(dir.path(), 1 << 20).unwrap();
         let a = write(&mut inbox, "a.txt", b"theirs").unwrap();
         assert_eq!(a, dir.path().join("a (1).txt"));
         assert_eq!(fs::read(dir.path().join("a.txt")).unwrap(), b"mine");
@@ -197,7 +211,7 @@ mod tests {
     #[test]
     fn bad_paths_and_sizes_are_refused() {
         let dir = tempfile::tempdir().unwrap();
-        let mut inbox = WebInbox::new(dir.path()).unwrap();
+        let mut inbox = WebInbox::new(dir.path(), 1 << 20).unwrap();
         for rel in ["../x", "/etc/passwd", "a/../../b", "", "C:\\x", "a//b"] {
             assert!(inbox.file(rel, 1).is_err(), "{rel} should be refused");
         }
@@ -216,7 +230,7 @@ mod tests {
     #[test]
     fn the_partial_folder_name_is_not_used() {
         let dir = tempfile::tempdir().unwrap();
-        let mut inbox = WebInbox::new(dir.path()).unwrap();
+        let mut inbox = WebInbox::new(dir.path(), 1 << 20).unwrap();
         let at = write(&mut inbox, ".onedrop-partial/a.txt", b"x").unwrap();
         assert_eq!(at, dir.path().join("onedrop-partial/a.txt"));
     }

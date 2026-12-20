@@ -34,11 +34,8 @@ pub const ALPN: &[u8] = b"onedrop/1";
 /// advertises the real port.
 pub const DEFAULT_PORT: u16 = 47820;
 
-/// UDP port for multicast announces.
+/// UDP port where visible devices answer LAN beacon queries.
 pub const ANNOUNCE_PORT: u16 = 47821;
-
-/// IPv4 multicast group for announces (organization-local scope).
-pub const ANNOUNCE_GROUP_V4: [u8; 4] = [239, 255, 77, 77];
 
 /// mDNS / DNS-SD service type.
 pub const MDNS_SERVICE: &str = "_onedrop._udp.local.";

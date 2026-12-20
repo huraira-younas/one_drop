@@ -1,7 +1,9 @@
 //! Keeps the device working while files move. Computers are kept from
 //! going to sleep (the screen may still turn off). Android runs a
 //! foreground service with a notification, so the system does not stop the
-//! app when it leaves the screen.
+//! app when it leaves the screen. iOS allows only a short while (about 30
+//! seconds) after the app leaves the screen; transfers that need longer
+//! pause and resume when the app is opened again.
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -66,8 +68,10 @@ struct Hold {
     child: std::process::Child,
     #[cfg(windows)]
     _stop: std::sync::mpsc::Sender<()>,
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     app: AppHandle,
+    #[cfg(target_os = "ios")]
+    task: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Hold {
@@ -125,10 +129,34 @@ impl Hold {
         Ok(Self { app: app.clone() })
     }
 
-    /// iOS gives apps no such switch; the app must stay open.
+    /// Asks iOS for time to finish if the app leaves the screen. UIKit
+    /// wants this on the main thread; calls run there in order, so a hold
+    /// dropped at once still ends the task it began.
     #[cfg(target_os = "ios")]
-    fn start(_app: &AppHandle) -> std::io::Result<Self> {
-        Ok(Self {})
+    fn start(app: &AppHandle) -> std::io::Result<Self> {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let task = std::sync::Arc::new(AtomicUsize::new(0));
+        let shared = task.clone();
+        app.run_on_main_thread(move || {
+            let Some(mtm) = objc2::MainThreadMarker::new() else {
+                return;
+            };
+            let expired = shared.clone();
+            // Time is up: hand the task back, or iOS ends the app.
+            let handler = block2::RcBlock::new(move || ios_end(&expired));
+            let name = objc2_foundation::NSString::from_str("Moving files");
+            let id = objc2_ui_kit::UIApplication::sharedApplication(mtm)
+                .beginBackgroundTaskWithName_expirationHandler(Some(&name), Some(&handler));
+            // SAFETY: a constant UIKit exports.
+            if id != unsafe { objc2_ui_kit::UIBackgroundTaskInvalid } {
+                shared.store(id, Ordering::SeqCst);
+            }
+        })
+        .map_err(std::io::Error::other)?;
+        Ok(Self {
+            app: app.clone(),
+            task,
+        })
     }
 }
 
@@ -146,5 +174,20 @@ impl Drop for Hold {
         if let Err(err) = crate::android::keep_running(&self.app, false) {
             tracing::warn!("stopping the transfer service: {err}");
         }
+        #[cfg(target_os = "ios")]
+        {
+            let task = self.task.clone();
+            let _ = self.app.run_on_main_thread(move || ios_end(&task));
+        }
+    }
+}
+
+/// Ends the background task in `task`, if one is still running. Main
+/// thread only.
+#[cfg(target_os = "ios")]
+fn ios_end(task: &std::sync::atomic::AtomicUsize) {
+    let id = task.swap(0, std::sync::atomic::Ordering::SeqCst);
+    if let (true, Some(mtm)) = (id != 0, objc2::MainThreadMarker::new()) {
+        objc2_ui_kit::UIApplication::sharedApplication(mtm).endBackgroundTask(id);
     }
 }

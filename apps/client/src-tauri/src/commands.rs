@@ -10,14 +10,69 @@ use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
-use crate::engine::{Engine, Outgoing, PairInfo};
+use crate::engine::{Engine, Outgoing, PairInfo, SendStart};
 use crate::model::{Appearance, Snapshot, Visibility};
+use crate::websave::WebSources;
 
 type Res<T> = Result<T, String>;
 type Eng<'a> = State<'a, Arc<Engine>>;
 
 fn msg(err: impl std::fmt::Display) -> String {
     err.to_string()
+}
+
+/// What a send to several devices did.
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Sent {
+    /// One per device the app sent to.
+    pub results: Vec<SentTo>,
+    /// What was sent, for the UI to send on to browsers: the paths (empty
+    /// for files a phone's picker opened) or the text.
+    pub paths: Vec<String>,
+    pub text: Option<String>,
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SentTo {
+    pub peer_id: String,
+    /// The new transfer, or why it could not start.
+    pub id: Option<String>,
+    pub error: Option<String>,
+}
+
+impl Sent {
+    fn new(results: Vec<SendStart>, what: &Outgoing) -> Self {
+        let (paths, text) = match what {
+            Outgoing::Paths(paths) => (
+                paths.iter().map(|p| p.display().to_string()).collect(),
+                None,
+            ),
+            Outgoing::Open(_) => (Vec::new(), None),
+            Outgoing::Text(text) => (Vec::new(), Some(text.clone())),
+        };
+        let results = results
+            .into_iter()
+            .map(|(peer_id, r)| match r {
+                Ok(id) => SentTo {
+                    peer_id,
+                    id: Some(id),
+                    error: None,
+                },
+                Err(err) => SentTo {
+                    peer_id,
+                    id: None,
+                    error: Some(err.to_string()),
+                },
+            })
+            .collect();
+        Self {
+            results,
+            paths,
+            text,
+        }
+    }
 }
 
 /// Opens the system settings where One Drop gets local network access.
@@ -47,29 +102,37 @@ pub async fn get_state(engine: Eng<'_>) -> Res<Snapshot> {
 }
 
 #[tauri::command]
-pub async fn send_paths(engine: Eng<'_>, peer_id: String, paths: Vec<String>) -> Res<String> {
+pub async fn send_paths(
+    engine: Eng<'_>,
+    chosen: State<'_, WebSources>,
+    peer_id: String,
+    paths: Vec<String>,
+) -> Res<String> {
+    chosen.check_chosen(&paths)?;
     let paths = paths.into_iter().map(PathBuf::from).collect();
     engine
         .send_to(&peer_id, Outgoing::Paths(paths))
         .map_err(msg)
 }
 
-/// Opens the system picker, then sends what was picked. `None` if the user
-/// closed the picker.
+/// Opens the system picker once, then sends what was picked to each
+/// device. `None` if the user closed the picker.
 #[tauri::command]
 pub async fn pick_and_send(
     app: AppHandle,
     engine: Eng<'_>,
-    peer_id: String,
+    chosen: State<'_, WebSources>,
+    peer_ids: Vec<String>,
     folder: bool,
-) -> Res<Option<String>> {
+) -> Res<Option<Sent>> {
     let picked = tauri::async_runtime::spawn_blocking(move || pick(&app, folder))
         .await
         .map_err(msg)??;
-    match picked {
-        Some(what) => engine.send_to(&peer_id, what).map(Some).map_err(msg),
-        None => Ok(None),
-    }
+    Ok(picked.map(|what| {
+        let sent = Sent::new(engine.send_to_each(&peer_ids, &what), &what);
+        chosen.choose(sent.paths.iter().cloned());
+        sent
+    }))
 }
 
 /// Android's picker hands out content:// links, not paths; the Android side
@@ -82,6 +145,8 @@ fn pick(app: &AppHandle, _folder: bool) -> Res<Option<Outgoing>> {
 
 #[cfg(not(target_os = "android"))]
 fn pick(app: &AppHandle, folder: bool) -> Res<Option<Outgoing>> {
+    #[cfg(desktop)]
+    let _lowered = crate::panel::Lowered::new(app);
     let picked = if folder {
         pick_folder(app, "Choose a folder to send")?.map(|p| vec![p])
     } else {
@@ -105,8 +170,16 @@ fn pick(app: &AppHandle, folder: bool) -> Res<Option<Outgoing>> {
 
 /// Sends what another app shared with One Drop to a device.
 #[tauri::command]
-pub async fn send_shared(engine: Eng<'_>, peer_id: String, id: u32) -> Res<String> {
-    engine.send_shared(&peer_id, id).map_err(msg)
+pub async fn send_shared(
+    engine: Eng<'_>,
+    chosen: State<'_, WebSources>,
+    peer_ids: Vec<String>,
+    id: u32,
+) -> Res<Sent> {
+    let (results, what) = engine.send_shared(&peer_ids, id).map_err(msg)?;
+    let sent = Sent::new(results, &what);
+    chosen.choose(sent.paths.iter().cloned());
+    Ok(sent)
 }
 
 #[tauri::command]
