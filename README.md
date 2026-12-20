@@ -282,19 +282,19 @@ A bad network: `scripts/chaos.sh` sends between two CLI copies over a loopback w
 Push a version tag, and GitHub Actions does the rest:
 
 ```bash
-git tag v0.5.1
-git push origin v0.5.1
+git tag v0.5.2
+git push origin v0.5.2
 ```
 
-The [release workflow](.github/workflows/release.yml) runs the tests first (TypeScript check, `cargo clippy`, `cargo test`). When they pass it builds every app side by side and publishes them as a GitHub release named after the tag. The version inside the apps comes from the tag, so `tauri.conf.json` does not need a bump. A tag with a dash, such as `v0.5.1-beta.1`, becomes a pre-release.
+The [release workflow](.github/workflows/release.yml) runs the tests first (TypeScript check, `cargo clippy`, `cargo test`). When they pass it builds every app side by side and publishes them as a GitHub release named after the tag. The version inside the apps comes from the tag, so `tauri.conf.json` does not need a bump. A tag with a dash, such as `v0.5.2-beta.1`, becomes a pre-release.
 
 | Platform | Built on | Files |
 |---|---|---|
-| macOS | macOS (Apple silicon) | `OneDrop-0.5.1-macos-universal.dmg`, for Apple silicon and Intel |
-| Windows | Windows | `OneDrop-0.5.1-windows-x64.msi` and `OneDrop-0.5.1-windows-x64-setup.exe` |
+| macOS | macOS (Apple silicon) | `OneDrop-0.5.2-macos-universal.dmg`, for Apple silicon and Intel |
+| Windows | Windows | `OneDrop-0.5.2-windows-x64.msi` and `OneDrop-0.5.2-windows-x64-setup.exe` |
 | Linux | Ubuntu 22.04 | `.AppImage`, `.deb` and `.rpm` |
-| Android | Ubuntu | `OneDrop-0.5.1-universal.apk`, for every Android CPU type |
-| iOS | macOS | `OneDrop-0.5.1.ipa`, or `OneDrop-0.5.1-unsigned.ipa` without signing secrets |
+| Android | Ubuntu | `OneDrop-0.5.2-universal.apk`, for every Android CPU type |
+| iOS | macOS | `OneDrop-0.5.2.ipa`, or `OneDrop-0.5.2-unsigned.ipa` without signing secrets |
 
 To try the pipeline without publishing, open **Actions → Release → Run workflow**. The files are attached to the run.
 
