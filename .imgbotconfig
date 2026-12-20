@@ -1,0 +1,5 @@
+{
+    "ignoredFiles": [
+        "apps/client/src-tauri/**"
+    ]
+}
