@@ -247,6 +247,13 @@ class OneDropPlugin(private val activity: Activity) : Plugin(activity) {
     }
   }
 
+  /** Back on the first page: leaves the app, as Android itself does. */
+  @Command
+  fun leave(invoke: Invoke) {
+    activity.runOnUiThread { activity.moveTaskToBack(true) }
+    invoke.resolve()
+  }
+
   /** Opens a received file in another app. */
   @Command
   fun openFile(invoke: Invoke) {

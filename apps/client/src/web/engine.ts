@@ -196,7 +196,7 @@ export class WebEngine {
       signal: (from, data) => this.signal(from, data),
       status: () => this.emit(),
     });
-    this.lobby.setHidden(this.settings.visibility === 'hidden');
+    this.lobby.setHidden(this.settings.visibility === 'hidden' || this.away);
     const join = cleanCode(location.hash);
     if (join) {
       this.joined.add(join);
@@ -902,10 +902,19 @@ export class WebEngine {
     this.emit();
   }
 
+  /** The app was closed (Android back): browsers stop seeing it too. */
+  away = false;
+
+  setAway(away: boolean) {
+    if (away === this.away) return;
+    this.away = away;
+    this.lobby?.setHidden(away || this.settings.visibility === 'hidden');
+  }
+
   setSetting<K extends keyof WebEngine['settings']>(k: K, v: WebEngine['settings'][K]) {
     this.settings[k] = v;
     save(k, v);
-    if (k === 'visibility') this.lobby?.setHidden(v === 'hidden');
+    if (k === 'visibility') this.lobby?.setHidden(v === 'hidden' || this.away);
     if (k === 'name') this.lobby?.announce();
     this.emit();
   }

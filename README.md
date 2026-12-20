@@ -45,6 +45,7 @@ Desktop apps check for updates and install signed ones themselves. Each release 
 ## Features
 
 - **Finds devices on its own.** Open the app and nearby devices appear on the radar. No pairing codes to type and no setup. You can also scan another device's QR code with your phone, in One Drop or with the phone's own camera app (it opens One Drop through an `onedrop://` link), or connect by IP address.
+- **A radar that stays current.** The radar keeps pulsing while it looks for more devices, and a device that leaves (closed, or off the Wi‑Fi) drops off it within about 20 seconds. On Android, the back button closes a dialog, then returns to Nearby, then leaves the app; left that way, the phone stops showing on other devices until it is opened again, unless files are still moving.
 - **Any file, any size.** Send one file, many files or a whole folder with its structure. Files are streamed, so even very large ones keep memory use low.
 - **Text and links too.** Send a note or a link, and copy it on the other side with one tap.
 - **Several devices at once.** Pick more than one device (tap them under **Send to**, or Shift/⌘‑click them on the radar) and the same files or text go to each, side by side. Apps and browsers can be mixed.

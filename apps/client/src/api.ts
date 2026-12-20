@@ -542,6 +542,20 @@ export const api = {
   setName: (name: string) => call<void>('set_name', { name }),
   setAppearance: (appearance: Appearance) => call<void>('set_appearance', { appearance }),
   setVisibility: (visibility: Visibility) => call<void>('set_visibility', { visibility }),
+  /** Android back on the first page: leaves the app, and other devices stop
+   *  seeing this one until it is opened again (unless files are moving). */
+  leaveApp: async () => {
+    if (!inTauri) return;
+    const away = await tauriInvoke<boolean>('set_away', { away: true });
+    web?.setAway(away);
+    await tauriInvoke<void>('leave_app');
+  },
+  /** On screen again after `leaveApp`: visible to others as before. */
+  backOnScreen: async () => {
+    if (!inTauri) return;
+    web?.setAway(false);
+    await tauriInvoke<boolean>('set_away', { away: false });
+  },
   setAutoAccept: (on: boolean) => call<void>('set_auto_accept', { on }),
   setCheckUpdates: (on: boolean) => call<void>('set_check_updates', { on }),
   /** Null when this is the newest version. Desktop only. */

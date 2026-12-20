@@ -279,6 +279,27 @@ pub async fn set_appearance(engine: Eng<'_>, appearance: Appearance) -> Res<()> 
     Ok(())
 }
 
+/// The app left the screen for good (`away`, Android back) or is on screen
+/// again. Returns whether it is now hidden from others: it stays visible
+/// while files are moving.
+#[tauri::command]
+pub async fn set_away(engine: Eng<'_>, away: bool) -> Res<bool> {
+    Ok(engine.set_away(away))
+}
+
+/// Android back on the first page: leaves the app, as Android itself does.
+#[tauri::command]
+pub async fn leave_app(app: AppHandle) -> Res<()> {
+    #[cfg(target_os = "android")]
+    tauri::async_runtime::spawn_blocking(move || crate::android::leave(&app))
+        .await
+        .map_err(msg)?
+        .map_err(msg)?;
+    #[cfg(not(target_os = "android"))]
+    let _ = app;
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn set_visibility(engine: Eng<'_>, visibility: Visibility) -> Res<()> {
     engine.set_visibility(visibility);

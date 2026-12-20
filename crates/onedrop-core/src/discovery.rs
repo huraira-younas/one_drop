@@ -311,10 +311,14 @@ pub struct Watcher {
     /// Which sources see each device ([`FROM_MDNS`], [`FROM_BEACON`]). A
     /// device is lost only when no source sees it.
     seen: HashMap<DeviceId, u8>,
+    /// When to ask after devices that only mDNS sees.
+    next_check: Instant,
 }
 
 const FROM_MDNS: u8 = 1;
 const FROM_BEACON: u8 = 2;
+/// How often devices seen only through mDNS are asked after.
+const MDNS_CHECK_EVERY: Duration = Duration::from_secs(15);
 /// Most devices whose sources are tracked.
 const MAX_SEEN: usize = 1024;
 
@@ -357,6 +361,7 @@ pub fn watch(me: Option<DeviceId>) -> Result<Watcher> {
         inner,
         beacon,
         seen: HashMap::new(),
+        next_check: Instant::now() + MDNS_CHECK_EVERY,
     })
 }
 
@@ -376,6 +381,17 @@ fn watch_mdns(me: Option<DeviceId>) -> Result<WatchInner> {
 }
 
 impl WatchInner {
+    /// Asks the network whether `id` is still there. mDNS forgets it if it
+    /// does not answer (and says so as a `Lost`), instead of waiting for its
+    /// records to run out. The system's Bonjour does this by itself.
+    fn verify(&self, id: DeviceId) {
+        match self {
+            WatchInner::Mdns(w) => w.verify(id),
+            #[cfg(target_vendor = "apple")]
+            WatchInner::Bonjour(_) => {}
+        }
+    }
+
     /// Cancel-safe: an event is taken only when it is returned.
     async fn next(&mut self) -> Option<PeerEvent> {
         match self {
@@ -402,20 +418,54 @@ impl Watcher {
                             continue;
                         }
                     },
+                    _ = tokio::time::sleep_until(self.next_check) => {
+                        self.check_mdns_only();
+                        continue;
+                    }
                 },
-                (Some(inner), None) => (inner.next().await?, FROM_MDNS),
+                (Some(inner), None) => tokio::select! {
+                    event = inner.next() => (event?, FROM_MDNS),
+                    _ = tokio::time::sleep_until(self.next_check) => {
+                        self.check_mdns_only();
+                        continue;
+                    }
+                },
                 (None, Some(beacon)) => (beacon.next().await?, FROM_BEACON),
                 (None, None) => return None,
             };
+            let beacon_lost = matches!(event, PeerEvent::Lost(_)) && from == FROM_BEACON;
             if let Some(event) = merge(&mut self.seen, event, from) {
+                // Clear mDNS's copy too, so it cannot linger there.
+                if let (PeerEvent::Lost(id), true, Some(inner)) = (&event, beacon_lost, &self.inner)
+                {
+                    inner.verify(*id);
+                }
                 return Some(event);
+            }
+        }
+    }
+
+    /// Devices that only mDNS sees have no heartbeat: ask after them now
+    /// and then, so one that left without a goodbye goes in seconds rather
+    /// than when its records run out.
+    fn check_mdns_only(&mut self) {
+        self.next_check = Instant::now() + MDNS_CHECK_EVERY;
+        let Some(inner) = &self.inner else { return };
+        for (id, bits) in &self.seen {
+            if *bits == FROM_MDNS {
+                inner.verify(*id);
             }
         }
     }
 }
 
 /// Folds an event from one source into what all sources see: a device is
-/// found when any source finds it and lost when the last one loses it.
+/// found when any source finds it. It is lost when the last source loses
+/// it, or as soon as the beacon loses a device it saw: the beacon asks every
+/// few seconds and gives up after 16 seconds, while mDNS keeps a
+/// device that left without saying goodbye (switched off its Wi‑Fi, was
+/// killed) for as long as its records live, minutes. A device that is still
+/// there answers the beacon again and comes straight back.
 fn merge(seen: &mut HashMap<DeviceId, u8>, event: PeerEvent, from: u8) -> Option<PeerEvent> {
     match event {
         PeerEvent::Found(peer) => {
@@ -429,8 +479,9 @@ fn merge(seen: &mut HashMap<DeviceId, u8>, event: PeerEvent, from: u8) -> Option
         }
         PeerEvent::Lost(id) => {
             let bits = seen.get_mut(&id)?;
+            let heartbeat_stopped = from == FROM_BEACON && *bits & FROM_BEACON != 0;
             *bits &= !from;
-            if *bits != 0 {
+            if *bits != 0 && !heartbeat_stopped {
                 return None;
             }
             seen.remove(&id);
@@ -440,6 +491,14 @@ fn merge(seen: &mut HashMap<DeviceId, u8>, event: PeerEvent, from: u8) -> Option
 }
 
 impl MdnsWatcher {
+    fn verify(&self, id: DeviceId) {
+        for (name, _) in self.instances.iter().filter(|(_, dev)| **dev == id) {
+            let _ = self
+                .daemon
+                .verify(name.clone(), mdns_sd::VERIFY_TIMEOUT_DEFAULT);
+        }
+    }
+
     async fn next(&mut self) -> Option<PeerEvent> {
         loop {
             match self.events.recv_async().await.ok()? {
@@ -597,6 +656,7 @@ pub(crate) fn watch_mdns_for_test() -> Result<Watcher> {
         })),
         beacon: None,
         seen: HashMap::new(),
+        next_check: Instant::now() + MDNS_CHECK_EVERY,
     })
 }
 
@@ -635,5 +695,24 @@ mod tests {
         // A loss from a source that never saw the device changes nothing.
         assert!(merge(&mut seen, PeerEvent::Lost(id), FROM_BEACON).is_none());
         assert!(seen.is_empty());
+    }
+
+    #[test]
+    fn beacon_losing_a_device_wins_over_lingering_mdns() {
+        let mut seen = HashMap::new();
+        let p = peer(2);
+        let id = p.device.id;
+        merge(&mut seen, PeerEvent::Found(p.clone()), FROM_MDNS);
+        merge(&mut seen, PeerEvent::Found(p.clone()), FROM_BEACON);
+        // mDNS still has it cached, but the beacon stopped hearing it.
+        assert!(matches!(
+            merge(&mut seen, PeerEvent::Lost(id), FROM_BEACON),
+            Some(PeerEvent::Lost(lost)) if lost == id
+        ));
+        assert!(seen.is_empty());
+        // mDNS forgetting it later changes nothing.
+        assert!(merge(&mut seen, PeerEvent::Lost(id), FROM_MDNS).is_none());
+        // Back again: found as before.
+        assert!(merge(&mut seen, PeerEvent::Found(p), FROM_BEACON).is_some());
     }
 }

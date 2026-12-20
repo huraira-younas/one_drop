@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { api, inTauri, onFileDrag, onState } from './api';
 import { hideSplash } from './splash';
+import { cancelScan } from './scan';
 import { Logo, Moon, Sun, TabIcons } from './icons';
 import { names, sentLine, thisDevice } from './format';
 import { usePresence } from './presence';
@@ -11,6 +12,9 @@ import { Settings } from './screens/Settings';
 import { ConfirmDialog, OfferDialog, PairDialog, PairingDialog, ShareDialog, TextDialog } from './dialogs';
 import { UpdateBanner, useUpdates, type Updates } from './updates';
 import { isLive, type Item, type Pairing, type Peer, type Snapshot } from './types';
+
+/** The Android app, where the system back button needs handling. */
+const onAndroid = inTauri && /Android/i.test(navigator.userAgent);
 
 export type Tab = 'nearby' | 'transfers' | 'history' | 'settings';
 export type Sheet = null | 'text' | 'pair';
@@ -202,6 +206,43 @@ export function App() {
       flash('Found the device. Send something to connect.');
     } else if (link.error) flash(link.error);
   }, [link, flash]);
+
+  // Android's back button closes a dialog, then goes back to Nearby, then
+  // leaves the app. Closed that way, the app stops showing on other
+  // devices until it is on screen again.
+  const onBack = useRef(() => {});
+  onBack.current = () => {
+    if (document.documentElement.classList.contains('scanning')) {
+      void cancelScan();
+    } else if (document.querySelector('.overlay:not(.out)')) {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    } else if (tab !== 'nearby') {
+      setTab('nearby');
+    } else {
+      void api.leaveApp();
+    }
+  };
+  useEffect(() => {
+    if (!onAndroid) return;
+    let stop: (() => void) | undefined;
+    let gone = false;
+    void import('@tauri-apps/api/app').then(({ onBackButtonPress }) =>
+      onBackButtonPress(() => onBack.current()).then((l) => {
+        if (gone) void l.unregister();
+        else stop = () => void l.unregister();
+      }),
+    );
+    const visible = () => {
+      if (document.visibilityState === 'visible') void api.backOnScreen().catch(() => {});
+    };
+    visible();
+    document.addEventListener('visibilitychange', visible);
+    return () => {
+      gone = true;
+      stop?.();
+      document.removeEventListener('visibilitychange', visible);
+    };
+  }, []);
 
   // The old page fades out, then the new one fades in from the top.
   useEffect(() => {

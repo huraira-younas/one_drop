@@ -134,3 +134,12 @@ pub fn keep_running(app: &AppHandle, on: bool) -> Result<()> {
         .run_mobile_plugin::<serde::de::IgnoredAny>("keepRunning", Keep { on })?;
     Ok(())
 }
+
+/// Sends the app to the background, as Android's own back button does on
+/// the first page. The task stays in Recents and opens where it was.
+pub fn leave(app: &AppHandle) -> Result<()> {
+    app.state::<Native>()
+        .0
+        .run_mobile_plugin::<serde::de::IgnoredAny>("leave", ())?;
+    Ok(())
+}

@@ -250,6 +250,8 @@ pub fn run() {
             commands::set_name,
             commands::set_appearance,
             commands::set_visibility,
+            commands::set_away,
+            commands::leave_app,
             commands::set_auto_accept,
             commands::set_check_updates,
             commands::confirm_code,

@@ -98,6 +98,9 @@ struct State {
     stopping: HashMap<String, Status>,
     meters: HashMap<String, Meter>,
     advertiser: Option<Advertiser>,
+    /// The user closed the app (Android back) with nothing moving: it is
+    /// not advertised until it is on screen again, so others stop seeing it.
+    away: bool,
     network: NetworkView,
     /// Outgoing transfers waiting for this user to compare the code, by
     /// item id, with the device they go to.
@@ -335,7 +338,7 @@ impl Engine {
         if st.port == 0 {
             return;
         }
-        if st.settings.visibility == Visibility::Hidden {
+        if st.settings.visibility == Visibility::Hidden || st.away {
             st.advertiser = None;
             return;
         }
@@ -1762,6 +1765,26 @@ impl Engine {
         self.update(|st| st.settings.appearance = appearance);
         self.save_settings();
         self.apply_theme();
+    }
+
+    /// Stops advertising while the app is closed, and starts again once it
+    /// is back on screen. Returns false (and stays visible) while files are
+    /// moving, so they can finish in the background.
+    pub fn set_away(&self, away: bool) -> bool {
+        let changed = {
+            let mut st = self.st();
+            let away = away && !st.items.iter().any(|i| i.status.is_running());
+            let changed = st.away != away;
+            st.away = away;
+            changed.then_some(away)
+        };
+        match changed {
+            Some(away) => {
+                self.readvertise();
+                away
+            }
+            None => self.st().away,
+        }
     }
 
     pub fn set_visibility(&self, visibility: Visibility) {

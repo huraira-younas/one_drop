@@ -86,7 +86,8 @@ export function Nearby({ ctx }: { ctx: Ctx }) {
           <span className="ring r1" aria-hidden="true" />
           <span className="ring r2" aria-hidden="true" />
           <span className="ring r3" aria-hidden="true" />
-          {peers.length === 0 && !blocked && (
+          {/* It keeps looking while devices are listed, so the pulse goes on. */}
+          {!blocked && (
             <>
               <span className="ring sweep" aria-hidden="true" />
               <span className="ring sweep late" aria-hidden="true" />

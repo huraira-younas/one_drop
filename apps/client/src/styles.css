@@ -678,12 +678,18 @@ h2 {
   overscroll-behavior: contain;
 }
 
+/* Everything on the radar grows and shrinks with it (container units), so
+   a phone's small radar does not get the desktop's big devices. */
 .radar {
   position: relative;
   width: 100%;
   max-width: 500px;
   aspect-ratio: 1 / 1;
   margin: 0 auto;
+  container-type: inline-size;
+  --you: clamp(46px, 17cqw, 84px);
+  --peer: clamp(34px, 11.2cqw, 56px);
+  --peer-w: clamp(64px, 24cqw, 120px);
 }
 
 .radar .ring {
@@ -741,8 +747,8 @@ h2 {
   position: absolute;
   left: 50%;
   top: 50%;
-  transform: translate(-50%, -42px);
-  width: 150px;
+  transform: translate(-50%, calc(var(--you) / -2));
+  width: clamp(100px, 30cqw, 150px);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -750,8 +756,8 @@ h2 {
 }
 
 .you .dot {
-  width: 84px;
-  height: 84px;
+  width: var(--you);
+  height: var(--you);
   border-radius: 50%;
   background: var(--accent);
   color: #fff;
@@ -760,15 +766,21 @@ h2 {
   box-shadow: var(--halo);
 }
 
+.you .dot svg {
+  width: 40%;
+  height: 40%;
+}
+
 .you strong {
-  margin-top: 28px;
+  margin-top: calc(var(--you) / 3);
   font-weight: 600;
+  font-size: clamp(12px, 3cqw, 15px);
 }
 
 .peer {
   position: absolute;
-  transform: translate(-50%, -32px);
-  width: 120px;
+  transform: translate(-50%, calc(var(--peer) / -2 - 4px));
+  width: var(--peer-w);
   padding: 0;
   border: 0;
   background: none;
@@ -779,7 +791,7 @@ h2 {
   flex-direction: column;
   align-items: center;
   text-align: center;
-  transform-origin: 50% 28px;
+  transform-origin: 50% calc(var(--peer) / 2);
   animation: peer-in 0.8s var(--bounce) both;
   animation-delay: calc(var(--i, 0) * 45ms);
 }
@@ -794,8 +806,8 @@ h2 {
 
 .peer .ring {
   position: relative;
-  width: 56px;
-  height: 56px;
+  width: var(--peer);
+  height: var(--peer);
   border-radius: 50%;
   background: var(--surface);
   border: 1px solid var(--line-strong);
@@ -889,10 +901,16 @@ h2 {
   animation: fade-in 0.3s var(--ease-out) both;
 }
 
+.peer .ring > svg:not(.prog) {
+  width: 43%;
+  height: 43%;
+}
+
 .peer .name {
-  margin-top: 6px;
+  margin-top: clamp(3px, 1.2cqw, 6px);
   font-weight: 600;
-  max-width: 120px;
+  max-width: var(--peer-w);
+  font-size: clamp(11px, 2.9cqw, 14px);
 }
 
 /* A soft halo in the card's colour keeps names readable where the dashed
@@ -904,6 +922,15 @@ h2 {
     0 0 3px var(--surface),
     0 0 6px var(--surface),
     0 0 10px var(--surface);
+}
+
+/* A small radar shows names only. */
+@container (max-width: 360px) {
+  .peer .model,
+  .you .small,
+  .you-name {
+    display: none;
+  }
 }
 
 .badge {
@@ -1476,47 +1503,9 @@ textarea.input {
     max-width: 320px;
   }
 
-  .you {
-    transform: translate(-50%, -30px);
-  }
-
-  .you .dot {
-    width: 60px;
-    height: 60px;
-  }
-
-  .you .dot svg {
-    width: 26px;
-    height: 26px;
-  }
-
-  .you strong {
-    margin-top: 18px;
-    font-size: 13px;
-  }
-
   .you .small,
   .you-name {
     display: none;
-  }
-
-  .peer {
-    width: 90px;
-    transform: translate(-50%, -26px);
-  }
-
-  .peer-body {
-    transform-origin: 50% 24px;
-  }
-
-  .peer .ring {
-    width: 48px;
-    height: 48px;
-  }
-
-  .peer .name {
-    font-size: 12px;
-    max-width: 90px;
   }
 
   .peer .model,

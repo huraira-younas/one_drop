@@ -37,7 +37,7 @@ export async function scanQr(onCamera: () => void): Promise<ScanResult> {
   }
 }
 
-async function cancelScan() {
+export async function cancelScan() {
   if (!inTauri || !active) return;
   cancelled = true;
   const { cancel } = await import('@tauri-apps/plugin-barcode-scanner');
