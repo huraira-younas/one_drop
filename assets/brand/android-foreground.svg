@@ -1,9 +1,1 @@
-<!-- Android adaptive icon foreground: the glyph alone, inside the safe zone. -->
-<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 100 100">
-  <g transform="translate(50 50) scale(.62) translate(-50 -50)">
-    <circle cx="50" cy="59" r="29" fill="none" stroke="#FFFFFF" stroke-opacity=".15" stroke-width="1.4"/>
-    <path d="M50 20C44.5 29 30 42 30 59a20 20 0 0 0 40 0C70 42 55.5 29 50 20z" fill="#FFFFFF"/>
-    <circle cx="50" cy="66" r="3.4" fill="#2563EB"/>
-    <path d="M43.49 60.54A8.5 8.5 0 0 1 56.51 60.54M38.51 56.36A15 15 0 0 1 61.49 56.36" fill="none" stroke="#2563EB" stroke-width="3.4" stroke-linecap="round"/>
-  </g>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 100 100"><g transform="translate(50 50) scale(.62) translate(-50 -50)"><circle cx="50" cy="59" r="29" fill="none" stroke="#FFF" stroke-opacity=".15" stroke-width="1.4"/><path fill="#FFF" d="M50 20C44.5 29 30 42 30 59a20 20 0 0 0 40 0C70 42 55.5 29 50 20z"/><circle cx="50" cy="66" r="3.4" fill="#2563EB"/><path fill="none" stroke="#2563EB" stroke-linecap="round" stroke-width="3.4" d="M43.49 60.54A8.5 8.5 0 0 1 56.51 60.54M38.51 56.36A15 15 0 0 1 61.49 56.36"/></g></svg>
